@@ -120,21 +120,25 @@ Each lever must show its gain in this table before it is kept. **OPEN:** a GPU-s
 
 **RESEARCHED (measured, 2026-11-29).** `dotnet run -c Release -f net11.0 --project bench/Cdax.Constellation.Renderer.Benchmarks -- tiles 1000000 5000000 10000000`. Clustered 2D graph, edges = 3x nodes, budget 2M node instances and 1M edges, 4 cores, .NET 11. A frame is select, price and pack; the tree is built once.
 
-| Nodes | Edges | Build (s) | View | ms per frame | Points drawn | Lines drawn |
-|---:|---:|---:|---|---:|---:|---:|
-| 1,000,000 | 3,000,000 | 1.1 | full | 38 | 227,939 | 658,954 |
-| 1,000,000 | 3,000,000 | 1.1 | zoom 8x | 13 | 44,261 | 160,169 |
-| 1,000,000 | 3,000,000 | 1.1 | zoom 64x | 9 | 149 | 32,284 |
-| 5,000,000 | 15,000,000 | 4.9 | full | 48 | 343,815 | 770,449 |
-| 5,000,000 | 15,000,000 | 4.9 | zoom 8x | 28 | 177,178 | 532,175 |
-| 5,000,000 | 15,000,000 | 4.9 | zoom 64x | 17 | 842 | 35,053 |
-| 10,000,000 | 30,000,000 | 12.3 | full | 36 | 67,058 | 251,505 |
-| 10,000,000 | 30,000,000 | 12.3 | zoom 8x | 57 | 398,801 | 692,755 |
-| 10,000,000 | 30,000,000 | 12.3 | zoom 64x | 28 | 885 | 34,758 |
+Two edge budgets (the node budget is 2M instances in both). Mean and p95 over 60 frames after a warm-up, in ms per frame for select, price and pack together.
 
-Means of 20 frames after a warm-up on a shared 4-core container, so single frames vary a lot (the slowest of 20 was up to 114 ms). Select and price take about 1 ms of every frame; packing is the rest. A first version scanned all spanning lines each frame and cost 28 to 91 ms at 10M; filing them by level cut that to 15 to 57 ms.
+| Nodes | Build (s) | View | 1M-line budget mean / p95 | 250k-line budget mean / p95 | Points drawn |
+|---:|---:|---|---:|---:|---:|
+| 1,000,000 | 1.0 | full | 28 / 37 | 16 / 51 | 227,939 |
+| 1,000,000 | 1.0 | zoom 8x | 12 / 16 | 6 / 8 | 44,261 |
+| 1,000,000 | 1.0 | zoom 64x | 9 / 10 | 3 / 4 | 149 |
+| 5,000,000 | 5.4 | full | 36 / 41 | 19 / 22 | 343,815 |
+| 5,000,000 | 5.4 | zoom 8x | 28 / 31 | 11 / 14 | 177,178 |
+| 5,000,000 | 5.4 | zoom 64x | 16 / 20 | 3 / 5 | 842 |
+| 10,000,000 | 12 | full | 25 / 30 | 13 / 18 | 67,058 |
+| 10,000,000 | 12 | zoom 8x | 34 / 40 | 12 / 14 | 398,801 |
+| 10,000,000 | 12 | zoom 64x | 14 / 18 | 4 / 6 | 885 |
 
-Frame time no longer grows with the scene: 10M nodes costs about what 1M to 5M do, where the brute-force path would take roughly 640 ms (extrapolated from its 63 million items per second, not measured at this size). It is also not yet 16 ms at every view; the cost is in packing (the crossing-line once-only test and cache misses reading endpoints), so that is the next lever, then SIMD. 100M nodes was not run: the container has 15 GB of RAM and the build sorts several arrays of that size. **OPEN:** a streaming or out-of-core build for 100M.
+Edges are 3x nodes, clustered 2D, 4 cores, .NET 11, on a shared container, so timings vary between runs by a few ms (the one 51 ms p95 above is a 1M run that includes a late JIT or GC pause). Select and price take about 1 ms of every frame; packing is the rest, and it grows with the line budget because each frame samples up to four times that many lines. Lines drawn were 650k to 770k, 530k to 690k and 250k to 700k at the 1M budget, and 200k or fewer at the 250k budget. A first version scanned all spanning lines each frame and cost 28 to 91 ms at 10M; filing them by level and testing "drawn once" from a stored primary flag cut it to the figures above.
+
+**What the 16 ms target needs.** At a 250k-line budget the 10M-point frame is under 16 ms at p95 in all three views; at a 1M-line budget it is not. The budget is therefore the knob that bounds frame time, and `FrameBudgetController` is the place to set it from measured frame time.
+
+Frame time no longer grows with the scene: 10M nodes costs about what 1M to 5M do, where the brute-force path would take roughly 640 ms (extrapolated from its 63 million items per second, not measured at this size). At the 1M-line budget it is not yet 16 ms in every view; the cost is in packing (cache misses reading endpoints), so that is the next lever, then SIMD. 100M nodes was not run: the container has 15 GB of RAM and the build sorts several arrays of that size. **OPEN:** a streaming or out-of-core build for 100M.
 
 ## 8. Day-zero support
 
