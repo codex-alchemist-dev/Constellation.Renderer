@@ -54,6 +54,9 @@ public sealed class EdgeInstanceBuffer
         return _floats;
     }
 
+    /// <summary>Sets the count after the caller filled the array from <see cref="Resize"/>.</summary>
+    internal void SetCount(int instances) => _count = instances;
+
     /// <summary>Appends one instance. <see cref="Reserve"/> must have made room.</summary>
     public void Append(float x0, float y0, float z0, float x1, float y1, float z1, float alpha)
     {

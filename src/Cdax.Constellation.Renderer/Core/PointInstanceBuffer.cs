@@ -53,6 +53,9 @@ public sealed class PointInstanceBuffer
         return _floats;
     }
 
+    /// <summary>Sets the count after the caller filled the array from <see cref="Resize"/>.</summary>
+    internal void SetCount(int instances) => _count = instances;
+
     /// <summary>Appends one instance. <see cref="Reserve"/> must have made room.</summary>
     public void Append(float x, float y, float z, float styleIndex)
     {

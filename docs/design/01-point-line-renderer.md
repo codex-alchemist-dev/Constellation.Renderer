@@ -61,7 +61,15 @@ The planner runs these steps for every frame, in order.
    - *Bounded.* The output never exceeds the budget. A hard cap applies after the hash.
 5. **Budget source (PROPOSED).** `FrameBudgetController` measures GPU frame time and returns the budgets. `PointLinePlanOptions.WithBudget` copies them in.
 
-**Whole regions first.** For scenes far larger than a frame can touch, the planner is the second stage. The first is `ViewSelector` on a `TileTree`, which skips whole tiles that are off-screen, occluded (`HiZPyramid`) or too small. **PROPOSED:** feed the planner only the nodes and edges of the selected tiles. Today the planner scans the full arrays, which is why a zoomed-in view costs about the same as a full one (see section 7).
+**Whole regions first (DECIDED).** `PointLinePlanner` is the brute-force path for a scene that fits in memory as flat arrays: it looks at every item once. For scenes far larger than a frame can touch, the planner is the last stage of the existing tile pipeline, not a replacement for it:
+
+1. `ViewSelector` picks tiles from a `TileTree` (skips off-screen, occluded and too-small tiles, within budgets).
+2. `TileDrawPlanner` turns them into draws (`Nodes` or `Splat`, with an edge budget by on-screen size).
+3. `TileFramePlanner` packs the leaf draws into the two instance buffers, using the same outcode cull, fade and stable decimation as above.
+
+`PointTileTree` is a data-backed `ITileTree` over points sorted in Morton order (`SpatialOrder`); a tile is a contiguous rank range, found by binary search. Thinned tiles use nested power-of-two stride sampling on the global rank, so a point kept at a tight budget is kept at a looser one, and the cost is only what is drawn. Work per frame is bounded by the draw budget, not by the scene size.
+
+**Known limitation (OPEN).** An edge belongs to the tile of its lower-rank endpoint. A long edge whose owning tile is off-screen is not drawn even if part of it crosses the view. Fixes under consideration: a separate long-edge list, or ownership by both endpoint tiles. The stride sampling can also use up to half of a budget. Neither is hidden by the benchmark.
 
 **Parallelism (DECIDED).** Work is cut into fixed chunks of 32,768 items. Each chunk is processed independently, and outputs are joined in chunk order by a prefix sum. The result is identical for one thread or many. Tests assert this.
 
@@ -78,7 +86,7 @@ The planner runs these steps for every frame, in order.
 
 ## 7. Benchmarks
 
-**RESEARCHED (measured, 2026-11-29).** `bench/Cdax.Constellation.Renderer.Benchmarks` generates a clustered graph and times `Plan` only: no GPU, no upload. Measured in the build container (4 logical cores, .NET 11.0.0, Linux x64):
+**RESEARCHED (measured, 2026-11-29).** The table below measures the brute-force `PointLinePlanner` only, not the tile pipeline. `bench/Cdax.Constellation.Renderer.Benchmarks` generates a clustered graph and times `Plan` only: no GPU, no upload. Measured in the build container (4 logical cores, .NET 11.0.0, Linux x64):
 
 | Case | Points | Edges | ms per frame | Million items per second |
 |---|---:|---:|---:|---:|
@@ -89,9 +97,9 @@ The planner runs these steps for every frame, in order.
 
 These are a baseline, not a claim of being finished. The single-thread figure before parallelism was about 24 million items per second. The loop is memory-bound: every edge reads two random node positions. Levers, in order of expected gain:
 
-1. Tile-level culling before the planner (section 5), so a zoomed view touches only what it shows.
+1. Tile-level culling (section 5): implemented as `TileFramePlanner`; a benchmark at 10M to 100M points is still to be added and must show its gain here before it is called a win.
 2. Temporal coherence: reuse last frame's visible set when the camera moved a little.
-3. Sort node and edge arrays by space (Morton order) so neighbouring edges read neighbouring positions.
+3. Morton order: implemented as `SpatialOrder` and used by `PointTileTree`; its effect on the brute-force path is not yet measured.
 4. SIMD outcodes over four items at a time.
 
 Each lever must show its gain in this table before it is kept. **OPEN:** a GPU-side culling path (compute shader) once a backend lives here.
