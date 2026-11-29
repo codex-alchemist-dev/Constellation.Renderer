@@ -67,6 +67,46 @@ public readonly record struct TileFrameStats(
 public sealed class TileFramePlanner
 {
     private readonly List<TileDraw> _splats = [];
+    private readonly List<UnitCap> _unitCaps = [];
+    private readonly List<CoarseItem> _coarse = [];
+    private readonly List<CrossingFilter> _filterPool = [];
+    private readonly Action<int> _doTile;
+    private readonly Action<int> _doUnit;
+    private int[] _nodeCaps = [];
+    private int[] _drawEdgeCaps = [];
+    private int[] _nodeStart = [];
+    private int[] _nodeWritten = [];
+    private int[] _edgeCaps = [];
+    private int[] _edgeStart = [];
+    private int[] _edgeWritten = [];
+    private int[] _examined = [];
+    private int[] _offscreen = [];
+    private int[] _tooShort = [];
+    private int[] _decimated = [];
+    private TileKey[] _unitKey = [];
+    private ulong[] _unitFirst = [];
+    private ulong[] _unitEnd = [];
+
+    // Per-frame inputs read by the parallel passes. Kept in fields so the passes need no closures.
+    private PointTileTree _tree = null!;
+    private IReadOnlyList<TileDraw> _draws = null!;
+    private NodeStylePalette? _palette;
+    private ProjectionView _view = null!;
+    private PointLinePlanOptions _lineOptions = null!;
+    private ClipTransform _clip;
+    private int _examineFactor;
+    private int _units;
+    private int _dims;
+    private float[] _pointOutput = [];
+    private float[] _edgeOutput = [];
+    private CrossingFilter?[] _filters = [];
+
+    /// <summary>Creates a planner with empty buffers. They grow to the largest frame seen and are then reused.</summary>
+    public TileFramePlanner()
+    {
+        _doTile = DoTile;
+        _doUnit = DoUnit;
+    }
 
     /// <summary>Points chosen by the last <see cref="Plan"/>. Style index is the node's palette index, or 0 with no palette.</summary>
     public PointInstanceBuffer Points { get; } = new();
@@ -101,14 +141,21 @@ public sealed class TileFramePlanner
 
         _splats.Clear();
         int n = draws.Count;
-        var nodeCaps = new int[n];
-        var drawEdgeCaps = new int[n];
+        Grow(ref _nodeCaps, n);
+        Grow(ref _drawEdgeCaps, n);
+        Grow(ref _nodeStart, n);
+        Grow(ref _nodeWritten, n);
+        Array.Clear(_nodeWritten, 0, n);
+        int[] nodeCaps = _nodeCaps;
+        int[] drawEdgeCaps = _drawEdgeCaps;
         long totalNodes = 0;
         long totalEdges = 0;
         int nodeTiles = 0;
         for (int i = 0; i < n; i++)
         {
             TileDraw d = draws[i];
+            nodeCaps[i] = 0;
+            drawEdgeCaps[i] = 0;
             if (d.Mode == TileDrawMode.Splat)
             {
                 _splats.Add(d);
@@ -132,7 +179,7 @@ public sealed class TileFramePlanner
         int spanning = tree.SpanningEdgeCount;
         long spanBudget = spanning == 0 ? 0 : Math.Min((long)spanning << tree.Dimensions, Math.Max(totalEdges / 32, Math.Min(256L, totalEdges)));
         double unitScale = totalEdges == 0 ? 0.0 : (double)(totalEdges - spanBudget) / totalEdges;
-        var unitCaps = new SortedDictionary<ulong, (TileKey Key, long Cap)>();
+        _unitCaps.Clear();
         for (int i = 0; i < n; i++)
         {
             if (draws[i].Mode == TileDrawMode.Splat || drawEdgeCaps[i] == 0)
@@ -141,172 +188,150 @@ public sealed class TileFramePlanner
             }
 
             TileKey unit = tree.EdgeUnit(draws[i].Key);
-            ulong first = tree.CellInterval(unit).First;
-            unitCaps.TryGetValue(first, out (TileKey Key, long Cap) have);
-            unitCaps[first] = (unit, have.Cap + (long)(drawEdgeCaps[i] * unitScale));
+            _unitCaps.Add(new UnitCap(tree.CellInterval(unit).First, unit, (long)(drawEdgeCaps[i] * unitScale)));
         }
 
-        int units = unitCaps.Count;
-        var unitKey = new TileKey[units];
-        var unitFirst = new ulong[units];
-        var unitEnd = new ulong[units];
-        int slotOf = 0;
-        foreach ((ulong first, (TileKey key, long _)) in unitCaps)
+        // Sort by first cell code, then merge tiles that map to the same unit.
+        _unitCaps.Sort(UnitCap.Compare);
+        int units = 0;
+        for (int k = 0; k < _unitCaps.Count; k++)
         {
-            unitKey[slotOf] = key;
-            unitFirst[slotOf] = first;
-            unitEnd[slotOf] = tree.CellInterval(key).End;
-            slotOf++;
+            if (units > 0 && _unitCaps[units - 1].First == _unitCaps[k].First)
+            {
+                UnitCap prev = _unitCaps[units - 1];
+                _unitCaps[units - 1] = prev with { Cap = prev.Cap + _unitCaps[k].Cap };
+            }
+            else
+            {
+                _unitCaps[units++] = _unitCaps[k];
+            }
+        }
+
+        Grow(ref _unitKey, units);
+        Grow(ref _unitFirst, units);
+        Grow(ref _unitEnd, units);
+        for (int k = 0; k < units; k++)
+        {
+            UnitCap c = _unitCaps[k];
+            _unitKey[k] = c.Key;
+            _unitFirst[k] = c.First;
+            _unitEnd[k] = tree.CellInterval(c.Key).End;
         }
 
         // Coarse items: for every level above the grid, the entries in the cells that overlap the selected units.
         int gridLevel = tree.GridLevel;
-        var filters = new CrossingFilter[gridLevel + 1];
-        filters[gridLevel] = new CrossingFilter(tree, gridLevel, unitFirst, unitEnd);
-        var coarse = new List<(int Level, int Start, int Count)>();
+        if (_filters.Length < gridLevel + 1)
+        {
+            _filters = new CrossingFilter?[gridLevel + 1];
+        }
+
+        int filterCount = 0;
+        CrossingFilter NextFilter(int level)
+        {
+            if (filterCount == _filterPool.Count)
+            {
+                _filterPool.Add(new CrossingFilter());
+            }
+
+            CrossingFilter f = _filterPool[filterCount++];
+            f.Reset(tree, level);
+            return f;
+        }
+
+        CrossingFilter gridFilter = NextFilter(gridLevel);
+        gridFilter.Selected(_unitFirst, _unitEnd, units);
+        _filters[gridLevel] = gridFilter;
+        _coarse.Clear();
         if (spanning > 0 && units > 0)
         {
             for (int level = 0; level < gridLevel; level++)
             {
                 int shift = tree.Dimensions * (gridLevel - level);
-                var firsts = new List<ulong>();
-                var ends = new List<ulong>();
+                CrossingFilter f = NextFilter(level);
+                f.Clear();
                 for (int k = 0; k < units; k++)
                 {
-                    ulong lo = unitFirst[k] >> shift;
-                    ulong hi = ((unitEnd[k] - 1UL) >> shift) + 1UL;
-                    if (ends.Count > 0 && lo <= ends[^1])
-                    {
-                        ends[^1] = Math.Max(ends[^1], hi);
-                    }
-                    else
-                    {
-                        firsts.Add(lo);
-                        ends.Add(hi);
-                    }
+                    ulong lo = _unitFirst[k] >> shift;
+                    ulong hi = ((_unitEnd[k] - 1UL) >> shift) + 1UL;
+                    f.Merge(lo, hi);
                 }
 
-                filters[level] = new CrossingFilter(tree, level, [.. firsts], [.. ends]);
-                for (int k = 0; k < firsts.Count; k++)
+                _filters[level] = f;
+                for (int k = 0; k < f.Count; k++)
                 {
-                    (int start, int count) = tree.EntryRange(level, firsts[k], ends[k]);
+                    (int start, int count) = tree.EntryRange(level, f.First[k], f.End[k]);
                     if (count > 0)
                     {
-                        coarse.Add((level, start, count));
+                        _coarse.Add(new CoarseItem(level, start, count));
                     }
                 }
             }
         }
 
-        int items = units + coarse.Count;
-        var edgeCaps = new int[items];
-        var edgeStart = new int[items];
+        int items = units + _coarse.Count;
+        Grow(ref _edgeCaps, items);
+        Grow(ref _edgeStart, items);
+        Grow(ref _edgeWritten, items);
+        Grow(ref _examined, items);
+        Grow(ref _offscreen, items);
+        Grow(ref _tooShort, items);
+        Grow(ref _decimated, items);
+        Array.Clear(_edgeWritten, 0, items);
+        Array.Clear(_examined, 0, items);
+        Array.Clear(_offscreen, 0, items);
+        Array.Clear(_tooShort, 0, items);
+        Array.Clear(_decimated, 0, items);
         int edgeOffset = 0;
-        int u = 0;
-        foreach ((ulong _, (TileKey _, long cap)) in unitCaps)
+        for (int u = 0; u < units; u++)
         {
-            edgeCaps[u] = (int)Math.Min(cap, int.MaxValue / EdgeInstanceBuffer.FloatsPerInstance / 2);
-            edgeStart[u] = edgeOffset;
-            edgeOffset += edgeCaps[u];
-            u++;
-        }
-        long coarseEntries = 0;
-        foreach ((int _, int _, int count) in coarse)
-        {
-            coarseEntries += count;
+            _edgeCaps[u] = (int)Math.Min(_unitCaps[u].Cap, int.MaxValue / EdgeInstanceBuffer.FloatsPerInstance / 2);
+            _edgeStart[u] = edgeOffset;
+            edgeOffset += _edgeCaps[u];
         }
 
-        for (int k = 0; k < coarse.Count; k++)
+        long coarseEntries = 0;
+        for (int k = 0; k < _coarse.Count; k++)
+        {
+            coarseEntries += _coarse[k].Count;
+        }
+
+        for (int k = 0; k < _coarse.Count; k++)
         {
             int slot = units + k;
-            edgeCaps[slot] = coarseEntries == 0 ? 0 : (int)Math.Min(coarse[k].Count, Math.Max(1L, spanBudget * coarse[k].Count / coarseEntries));
-            edgeStart[slot] = edgeOffset;
-            edgeOffset += edgeCaps[slot];
+            int count = _coarse[k].Count;
+            _edgeCaps[slot] = coarseEntries == 0 ? 0 : (int)Math.Min(count, Math.Max(1L, spanBudget * count / coarseEntries));
+            _edgeStart[slot] = edgeOffset;
+            edgeOffset += _edgeCaps[slot];
         }
 
-        var nodeStart = new int[n];
         int nodeOffset = 0;
         for (int i = 0; i < n; i++)
         {
-            nodeStart[i] = nodeOffset;
+            _nodeStart[i] = nodeOffset;
             nodeOffset += nodeCaps[i];
         }
 
-        float[] points = Points.Resize(nodeOffset);
-        float[] edges = Edges.Resize(edgeOffset);
-        var nodeWritten = new int[n];
-        var edgeWritten = new int[items];
-        var examined = new int[items];
-        var offscreen = new int[items];
-        var tooShort = new int[items];
-        var decimated = new int[items];
-        CrossingFilter filter = filters[gridLevel];
-
-        var parallel = new ParallelOptions
+        _pointOutput = Points.Resize(nodeOffset);
+        _edgeOutput = Edges.Resize(edgeOffset);
+        _tree = tree;
+        _draws = draws;
+        _palette = palette;
+        _view = view;
+        if (_lineOptions is null
+            || _lineOptions.MinEdgePixels != options.MinEdgePixels
+            || _lineOptions.EdgeFadeStartPixels != options.EdgeFadeStartPixels
+            || _lineOptions.MinEdgeAlpha != options.MinEdgeAlpha)
         {
-            MaxDegreeOfParallelism = options.MaxDegreeOfParallelism == 0 ? Environment.ProcessorCount : options.MaxDegreeOfParallelism,
-        };
-        PointLinePlanOptions lineOptions = options.AsLineOptions();
-        ClipTransform clip = view.Transform;
-        int dims = tree.Dimensions;
-        ReadOnlyMemory<float> positionsMemory = tree.Positions;
-        ReadOnlyMemory<int> pairsMemory = tree.Scene.EdgePairs;
-
-        void DoTile(int i)
-        {
-            TileDraw d = draws[i];
-            if (d.Mode == TileDrawMode.Splat)
-            {
-                return;
-            }
-
-            (int nodeFirst, int nodeCount) = tree.NodeRange(d.Key);
-            nodeWritten[i] = PackPoints(positionsMemory.Span, dims, palette, clip, nodeFirst, nodeCount, nodeCaps[i], points, nodeStart[i] * PointInstanceBuffer.FloatsPerInstance);
+            _lineOptions = options.AsLineOptions();
         }
 
-        void DoUnit(int i)
-        {
-            ReadOnlySpan<float> positions = positionsMemory.Span;
-            ReadOnlySpan<int> pairs = pairsMemory.Span;
-            int cap = edgeCaps[i];
-            if (cap == 0)
-            {
-                return;
-            }
+        _clip = view.Transform;
+        _examineFactor = options.ExamineFactor;
+        _units = units;
+        _dims = tree.Dimensions;
 
-            int at = edgeStart[i] * EdgeInstanceBuffer.FloatsPerInstance;
-            if (i >= units)
-            {
-                (int level, int cStart, int cCount) = coarse[i - units];
-                (edgeWritten[i], examined[i], offscreen[i], tooShort[i], decimated[i]) = PackEdges(
-                    positions, pairs, dims, clip, view, lineOptions, options.ExamineFactor, cStart, cCount, cap, edges, at, tree.EntryEdges, tree.EntryKeys, tree.EntryPrimary, filters[level]);
-                return;
-            }
-
-            (int edgeFirst, int edgeCount) = tree.EdgeRange(unitKey[i]);
-            (int crossFirst, int crossCount) = tree.CrossingRange(unitFirst[i], unitEnd[i]);
-            long both = (long)edgeCount + crossCount;
-            if (both == 0)
-            {
-                return;
-            }
-
-            int intraCap = edgeCount == 0 ? 0 : crossCount == 0 ? cap : Math.Clamp((int)((long)cap * edgeCount / both), 1, cap);
-            int crossCap = cap - intraCap;
-            var (w1, e1, o1, t1, d1) = intraCap > 0
-                ? PackEdges(positions, pairs, dims, clip, view, lineOptions, options.ExamineFactor, edgeFirst, edgeCount, intraCap, edges, at, default, default, default, null)
-                : default;
-            var (w2, e2, o2, t2, d2) = crossCap > 0 && crossCount > 0
-                ? PackEdges(positions, pairs, dims, clip, view, lineOptions, options.ExamineFactor, crossFirst, crossCount, crossCap, edges, at + (w1 * EdgeInstanceBuffer.FloatsPerInstance), tree.EntryEdges, tree.EntryKeys, tree.EntryPrimary, filter)
-                : default;
-            edgeWritten[i] = w1 + w2;
-            examined[i] = e1 + e2;
-            offscreen[i] = o1 + o2;
-            tooShort[i] = t1 + t2;
-            decimated[i] = d1 + d2;
-        }
-
-        if (n <= 1 || parallel.MaxDegreeOfParallelism == 1)
+        int degree = options.MaxDegreeOfParallelism == 0 ? Environment.ProcessorCount : options.MaxDegreeOfParallelism;
+        if (n <= 1 || degree == 1)
         {
             for (int i = 0; i < n; i++)
             {
@@ -320,36 +345,118 @@ public sealed class TileFramePlanner
         }
         else
         {
-            Parallel.For(0, n, parallel, DoTile);
-            Parallel.For(0, items, parallel, DoUnit);
+            var parallel = new ParallelOptions { MaxDegreeOfParallelism = degree };
+            Parallel.For(0, n, parallel, _doTile);
+            Parallel.For(0, items, parallel, _doUnit);
         }
 
         // Close the gaps between regions. Regions only move down, which Array.Copy handles.
         int pointTotal = 0;
         int edgeTotal = 0;
-        var stats = new int[4];
+        int examinedTotal = 0;
+        int offscreenTotal = 0;
+        int tooShortTotal = 0;
+        int decimatedTotal = 0;
+        float[] points = _pointOutput;
+        float[] edges = _edgeOutput;
         for (int i = 0; i < n; i++)
         {
             int floatsP = PointInstanceBuffer.FloatsPerInstance;
-            Array.Copy(points, nodeStart[i] * floatsP, points, pointTotal * floatsP, nodeWritten[i] * floatsP);
-            pointTotal += nodeWritten[i];
+            Array.Copy(points, _nodeStart[i] * floatsP, points, pointTotal * floatsP, _nodeWritten[i] * floatsP);
+            pointTotal += _nodeWritten[i];
         }
 
         for (int i = 0; i < items; i++)
         {
             int floatsE = EdgeInstanceBuffer.FloatsPerInstance;
-            Array.Copy(edges, edgeStart[i] * floatsE, edges, edgeTotal * floatsE, edgeWritten[i] * floatsE);
-            edgeTotal += edgeWritten[i];
-            stats[0] += examined[i];
-            stats[1] += offscreen[i];
-            stats[2] += tooShort[i];
-            stats[3] += decimated[i];
+            Array.Copy(edges, _edgeStart[i] * floatsE, edges, edgeTotal * floatsE, _edgeWritten[i] * floatsE);
+            edgeTotal += _edgeWritten[i];
+            examinedTotal += _examined[i];
+            offscreenTotal += _offscreen[i];
+            tooShortTotal += _tooShort[i];
+            decimatedTotal += _decimated[i];
         }
 
         Points.SetCount(pointTotal);
         Edges.SetCount(edgeTotal);
-        return new TileFrameStats(nodeTiles, _splats.Count, pointTotal, stats[0], stats[1], stats[2], stats[3], edgeTotal);
+
+        // Drop references so a planner left idle does not pin the scene.
+        _tree = null!;
+        _draws = null!;
+        _palette = null;
+        _view = null!;
+        return new TileFrameStats(nodeTiles, _splats.Count, pointTotal, examinedTotal, offscreenTotal, tooShortTotal, decimatedTotal, edgeTotal);
     }
+
+    private static void Grow<T>(ref T[] array, int length)
+    {
+        if (array.Length < length)
+        {
+            array = new T[Math.Max(length, array.Length * 2)];
+        }
+    }
+
+    private void DoTile(int i)
+    {
+        TileDraw d = _draws[i];
+        if (d.Mode == TileDrawMode.Splat)
+        {
+            return;
+        }
+
+        (int nodeFirst, int nodeCount) = _tree.NodeRange(d.Key);
+        _nodeWritten[i] = PackPoints(_tree.Positions.Span, _dims, _palette, _clip, nodeFirst, nodeCount, _nodeCaps[i], _pointOutput, _nodeStart[i] * PointInstanceBuffer.FloatsPerInstance);
+    }
+
+    private void DoUnit(int i)
+    {
+        PointTileTree tree = _tree;
+        ReadOnlySpan<float> positions = tree.Positions.Span;
+        ReadOnlySpan<int> pairs = tree.Scene.EdgePairs.Span;
+        int cap = _edgeCaps[i];
+        if (cap == 0)
+        {
+            return;
+        }
+
+        int at = _edgeStart[i] * EdgeInstanceBuffer.FloatsPerInstance;
+        if (i >= _units)
+        {
+            CoarseItem item = _coarse[i - _units];
+            (_edgeWritten[i], _examined[i], _offscreen[i], _tooShort[i], _decimated[i]) = PackEdges(
+                positions, pairs, _dims, _clip, _view, _lineOptions, _examineFactor, item.Start, item.Count, cap, _edgeOutput, at, tree.EntryEdges, tree.EntryKeys, tree.EntryPrimary, _filters[item.Level]);
+            return;
+        }
+
+        (int edgeFirst, int edgeCount) = tree.EdgeRange(_unitKey[i]);
+        (int crossFirst, int crossCount) = tree.CrossingRange(_unitFirst[i], _unitEnd[i]);
+        long both = (long)edgeCount + crossCount;
+        if (both == 0)
+        {
+            return;
+        }
+
+        int intraCap = edgeCount == 0 ? 0 : crossCount == 0 ? cap : Math.Clamp((int)((long)cap * edgeCount / both), 1, cap);
+        int crossCap = cap - intraCap;
+        var (w1, e1, o1, t1, d1) = intraCap > 0
+            ? PackEdges(positions, pairs, _dims, _clip, _view, _lineOptions, _examineFactor, edgeFirst, edgeCount, intraCap, _edgeOutput, at, default, default, default, null)
+            : default;
+        var (w2, e2, o2, t2, d2) = crossCap > 0 && crossCount > 0
+            ? PackEdges(positions, pairs, _dims, _clip, _view, _lineOptions, _examineFactor, crossFirst, crossCount, crossCap, _edgeOutput, at + (w1 * EdgeInstanceBuffer.FloatsPerInstance), tree.EntryEdges, tree.EntryKeys, tree.EntryPrimary, _filters[tree.GridLevel])
+            : default;
+        _edgeWritten[i] = w1 + w2;
+        _examined[i] = e1 + e2;
+        _offscreen[i] = o1 + o2;
+        _tooShort[i] = t1 + t2;
+        _decimated[i] = d1 + d2;
+    }
+
+    private readonly record struct UnitCap(ulong First, TileKey Key, long Cap)
+    {
+        public static readonly Comparison<UnitCap> Compare = static (a, b) => a.First.CompareTo(b.First);
+    }
+
+    private readonly record struct CoarseItem(int Level, int Start, int Count);
 
     private static int PackPoints(
         ReadOnlySpan<float> positions,
@@ -504,13 +611,55 @@ public sealed class TileFramePlanner
     /// Decides which cell of a crossing edge draws it. An edge is listed once per cell of its block; it is drawn from the
     /// lowest-coded block cell that lies in a selected unit, so it appears once however many of its cells are on screen.
     /// </summary>
-    private sealed class CrossingFilter(PointTileTree tree, int level, ulong[] selectedFirst, ulong[] selectedEnd)
+    private sealed class CrossingFilter
     {
+        private PointTileTree _tree = null!;
+        private int _level;
+
+        public ulong[] First { get; private set; } = new ulong[16];
+
+        public ulong[] End { get; private set; } = new ulong[16];
+
+        public int Count { get; private set; }
+
+        public void Reset(PointTileTree tree, int level)
+        {
+            _tree = tree;
+            _level = level;
+            Count = 0;
+        }
+
+        public void Clear() => Count = 0;
+
+        /// <summary>Copies the selected cell intervals (sorted, disjoint).</summary>
+        public void Selected(ulong[] first, ulong[] end, int count)
+        {
+            Reserve(count);
+            Array.Copy(first, First, count);
+            Array.Copy(end, End, count);
+            Count = count;
+        }
+
+        /// <summary>Appends the interval [lo, hi), merging it into the last one when they touch or overlap.</summary>
+        public void Merge(ulong lo, ulong hi)
+        {
+            if (Count > 0 && lo <= End[Count - 1])
+            {
+                End[Count - 1] = Math.Max(End[Count - 1], hi);
+                return;
+            }
+
+            Reserve(Count + 1);
+            First[Count] = lo;
+            End[Count] = hi;
+            Count++;
+        }
+
         public bool Accept(int edge, ulong key)
         {
             ulong cell = PointTileTree.CellOfKey(key);
             Span<ulong> block = stackalloc ulong[8];
-            int n = tree.BlockCells(edge, level, block);
+            int n = _tree.BlockCells(edge, _level, block);
             if (n == 1)
             {
                 return true;
@@ -519,7 +668,7 @@ public sealed class TileFramePlanner
             // The entry's cell is selected; it draws the edge unless a lower-coded block cell is selected too.
             for (int i = 0; i < n; i++)
             {
-                if (block[i] < cell && Selected(block[i]))
+                if (block[i] < cell && IsSelected(block[i]))
                 {
                     return false;
                 }
@@ -528,14 +677,23 @@ public sealed class TileFramePlanner
             return true;
         }
 
-        private bool Selected(ulong code)
+        private void Reserve(int length)
+        {
+            if (First.Length < length)
+            {
+                int size = Math.Max(length, First.Length * 2);
+                { var f = First; var e = End; Array.Resize(ref f, size); Array.Resize(ref e, size); First = f; End = e; }
+            }
+        }
+
+        private bool IsSelected(ulong code)
         {
             int lo = 0;
-            int hi = selectedFirst.Length;
+            int hi = Count;
             while (lo < hi)
             {
                 int mid = lo + ((hi - lo) >> 1);
-                if (selectedFirst[mid] <= code)
+                if (First[mid] <= code)
                 {
                     lo = mid + 1;
                 }
@@ -545,7 +703,7 @@ public sealed class TileFramePlanner
                 }
             }
 
-            return lo > 0 && code < selectedEnd[lo - 1];
+            return lo > 0 && code < End[lo - 1];
         }
     }
 }

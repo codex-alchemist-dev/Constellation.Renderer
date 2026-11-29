@@ -52,6 +52,51 @@ public sealed class TileFramePlannerTests
     }
 
     [Fact]
+    public void SteadyStatePlan_DoesNotAllocate()
+    {
+        foreach (int dims in new[] { 2, 3 })
+        {
+            Fixture fx = Build(dims, _nodes, _edges, seed: 60 + dims);
+            ProjectionView view = Projection(dims, 2f);
+            List<TileDraw> draws = PlanDraws(fx.Tree, Volume(dims, 2f), 20_000, 10_000);
+            var options = new TileFrameOptions { MaxDegreeOfParallelism = 1 };
+            var planner = new TileFramePlanner();
+            planner.Plan(fx.Tree, draws, fx.Palette, view, options);
+            planner.Plan(fx.Tree, draws, fx.Palette, view, options);
+
+            long before = GC.GetAllocatedBytesForCurrentThread();
+            for (int i = 0; i < 20; i++)
+            {
+                planner.Plan(fx.Tree, draws, fx.Palette, view, options);
+            }
+
+            long perFrame = (GC.GetAllocatedBytesForCurrentThread() - before) / 20;
+            Assert.True(perFrame <= 256, $"{dims}D planner allocated {perFrame} bytes per frame.");
+        }
+    }
+
+    [Fact]
+    public void ReusedPlanner_MatchesAFreshPlannerAfterTheSceneSizeChanges()
+    {
+        foreach (int dims in new[] { 2, 3 })
+        {
+            Fixture fx = Build(dims, _nodes, _edges, seed: 70 + dims);
+            ProjectionView view = Projection(dims, 2f);
+            var reused = new TileFramePlanner();
+            foreach ((int nodeBudget, int edgeBudget) in new[] { (20_000, 10_000), (500, 200), (40_000, 30_000), (50, 20) })
+            {
+                List<TileDraw> draws = PlanDraws(fx.Tree, Volume(dims, 2f), nodeBudget, edgeBudget);
+                TileFrameStats a = reused.Plan(fx.Tree, draws, fx.Palette, view);
+                var fresh = new TileFramePlanner();
+                TileFrameStats b = fresh.Plan(fx.Tree, draws, fx.Palette, view);
+                Assert.Equal(b, a);
+                Assert.True(fresh.Points.Floats.SequenceEqual(reused.Points.Floats));
+                Assert.True(fresh.Edges.Floats.SequenceEqual(reused.Edges.Floats));
+            }
+        }
+    }
+
+    [Fact]
     public void Plan_IsStableAcrossFrames()
     {
         foreach (int dims in new[] { 2, 3 })

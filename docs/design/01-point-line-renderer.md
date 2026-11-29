@@ -85,6 +85,8 @@ Alternatives weighed: filing a line in every tile its bounding box overlaps (ent
 
 **Parallelism (DECIDED).** Work is cut into fixed chunks of 32,768 items. Each chunk is processed independently, and outputs are joined in chunk order by a prefix sum. The result is identical for one thread or many. Tests assert this.
 
+**No per-frame allocation (DECIDED).** `TileFramePlanner` keeps its per-tile and per-cell work arrays, its cell lists, its crossing filters and its output buffers between frames. They grow to the largest frame seen and are then reused, and the parallel passes read the frame from fields instead of capturing locals. A serial steady-state frame allocates at most a few hundred bytes (a test pins this); the parallel path adds only the allocations of `Parallel.For`.
+
 ## 6. Backends
 
 **PROPOSED.** A backend implements `IConstellationRenderer`. It owns the swap chain and the device, calls the planner each frame, uploads the two buffers and issues two instanced draws.
