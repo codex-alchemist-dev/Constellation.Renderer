@@ -87,11 +87,11 @@ public sealed class PointTileTreeTests
             int low = sorted[2 * e];
             int high = sorted[(2 * e) + 1];
             Assert.True(low <= high);
-            if (e > 0)
+            if (e > 0 && e != tree.IntraEdgeCount && e != tree.IntraEdgeCount + tree.CrossingEdgeCount)
             {
                 int prevLow = sorted[2 * (e - 1)];
                 int prevHigh = sorted[(2 * (e - 1)) + 1];
-                Assert.True((prevLow, prevHigh).CompareTo((low, high)) <= 0, "_edges must be sorted by (low, high).");
+                Assert.True((prevLow, prevHigh).CompareTo((low, high)) <= 0, "Edges must be sorted by (low, high) within each class.");
             }
 
             int a = originalIndex[low];
@@ -131,8 +131,9 @@ public sealed class PointTileTreeTests
             }
         }
 
-        Assert.Equal(scene.EdgeCount, sum);
-        Assert.Equal((0, scene.EdgeCount), tree.EdgeRange(TileKey.Root));
+        Assert.Equal(tree.IntraEdgeCount, sum);
+        Assert.Equal((0, tree.IntraEdgeCount), tree.EdgeRange(TileKey.Root));
+        Assert.Equal(scene.EdgeCount, tree.IntraEdgeCount + tree.CrossingEdgeCount + tree.SpanningEdgeCount);
     }
 
     [Fact]
@@ -298,6 +299,62 @@ public sealed class PointTileTreeTests
             {
                 AssertNodesInside(tree, kids[i], depthLeft - 1);
             }
+        }
+    }
+
+    [Theory]
+    [InlineData(2)]
+    [InlineData(3)]
+    public void EdgeClasses_AreConsistentWithTheGrid(int dimensions)
+    {
+        (RenderScene scene, float[] positions) = RandomScene(700 + dimensions, dimensions, _points, _edges);
+        PointTileTree tree = PointTileTree.Build(scene, positions, dimensions, leafCapacity: 256);
+        Assert.True(tree.GridLevel > 0);
+        Assert.True(tree.CrossingEdgeCount > 0);
+        Assert.True(tree.SpanningEdgeCount > 0);
+
+        ReadOnlySpan<int> pairs = tree.Scene.EdgePairs.Span;
+        ReadOnlySpan<ulong> codes = tree.SortedCodes.Span;
+        int shift = dimensions * (tree.MaxLevel - tree.GridLevel);
+        Span<ulong> block = stackalloc ulong[8];
+        for (int e = 0; e < tree.Scene.EdgeCount; e++)
+        {
+            ulong ca = codes[pairs[2 * e]] >> shift;
+            ulong cb = codes[pairs[(2 * e) + 1]] >> shift;
+            if (e < tree.IntraEdgeCount)
+            {
+                Assert.Equal(ca, cb);
+                continue;
+            }
+
+            Assert.NotEqual(ca, cb);
+            if (e < tree.IntraEdgeCount + tree.CrossingEdgeCount)
+            {
+                int n = tree.BlockCells(e, block);
+                Assert.InRange(n, 2, 1 << dimensions);
+                Assert.Contains(ca, block[..n].ToArray());
+                Assert.Contains(cb, block[..n].ToArray());
+            }
+        }
+
+        // Every crossing edge is listed once per block cell, and entries are sorted by cell.
+        ReadOnlySpan<ulong> cells = tree.CrossingCells;
+        var listed = new Dictionary<int, int>();
+        for (int i = 0; i < cells.Length; i++)
+        {
+            if (i > 0)
+            {
+                Assert.True(cells[i - 1] <= cells[i]);
+            }
+
+            int edge = tree.CrossingEdgeIds[i];
+            listed[edge] = listed.GetValueOrDefault(edge) + 1;
+        }
+
+        Assert.Equal(tree.CrossingEdgeCount, listed.Count);
+        foreach ((int edge, int times) in listed)
+        {
+            Assert.Equal(tree.BlockCells(edge, block), times);
         }
     }
 }

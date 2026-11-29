@@ -69,7 +69,17 @@ The planner runs these steps for every frame, in order.
 
 `PointTileTree` is a data-backed `ITileTree` over points sorted in Morton order (`SpatialOrder`); a tile is a contiguous rank range, found by binary search. Thinned tiles use nested power-of-two stride sampling on the global rank, so a point kept at a tight budget is kept at a looser one, and the cost is only what is drawn. Work per frame is bounded by the draw budget, not by the scene size.
 
-**Known limitation (OPEN).** An edge belongs to the tile of its lower-rank endpoint. A long edge whose owning tile is off-screen is not drawn even if part of it crosses the view. Fixes under consideration: a separate long-edge list, or ownership by both endpoint tiles. The stride sampling can also use up to half of a budget. Neither is hidden by the benchmark.
+**Lines that cross tiles (DECIDED).** A visible line must never be dropped because its owning tile is off-screen. `PointTileTree` therefore sorts every edge into one of three classes at build time, using a grid whose level is chosen so a cell holds about `LeafCapacity` nodes:
+
+| Class | Rule | How a frame finds it |
+|---|---|---|
+| Intra | both endpoints in one cell | The cell's node range (edges sorted by low endpoint). |
+| Crossing | endpoints in adjacent cells (at most one cell apart on every axis) | Listed once in every cell of its bounding block (at most 4 in 2D, 8 in 3D), so any cell it touches finds it. |
+| Spanning | skips at least one whole cell | One short list, tested every frame (sampled by the same stride and examine cap as any tile). Gets one eighth of the edge budget. |
+
+A tile finer than the grid draws its edges through its ancestor cell, so each cell is processed once per frame. A crossing edge can appear in several selected cells; it is drawn only from the lowest-coded cell of its block that is selected, so it appears once. Only tiles that get an edge budget (full-detail leaves) take part; lines of thinned tiles stay with the cluster bundles, as before. With budgets large enough that nothing is thinned, the tile pipeline emits exactly the lines the brute-force planner emits; a test asserts it in 2D and 3D, zoomed in and out, on a scene with short, crossing and spanning lines.
+
+Alternatives weighed: registering every line in every tile its bounding box overlaps (entries grow with line length, so long lines cost thousands of entries and memory) and a spanning list alone (grows with every line that crosses a cell border, here about a third of all lines). The hybrid keeps entries to at most 2^d per short line and the always-tested list to the few long ones. **OPEN:** the stride sample of the spanning list is taken before the view cull, so a zoomed-in frame spends part of that slice on lines that are off-screen; a spatial index over spanning lines would fix it.
 
 **Parallelism (DECIDED).** Work is cut into fixed chunks of 32,768 items. Each chunk is processed independently, and outputs are joined in chunk order by a prefix sum. The result is identical for one thread or many. Tests assert this.
 
@@ -97,12 +107,30 @@ The planner runs these steps for every frame, in order.
 
 These are a baseline, not a claim of being finished. The single-thread figure before parallelism was about 24 million items per second. The loop is memory-bound: every edge reads two random node positions. Levers, in order of expected gain:
 
-1. Tile-level culling (section 5): implemented as `TileFramePlanner`; a benchmark at 10M to 100M points is still to be added and must show its gain here before it is called a win.
+1. Tile-level culling (section 5): implemented as `TileFramePlanner` and measured above up to 10M points.
 2. Temporal coherence: reuse last frame's visible set when the camera moved a little.
 3. Morton order: implemented as `SpatialOrder` and used by `PointTileTree`; its effect on the brute-force path is not yet measured.
 4. SIMD outcodes over four items at a time.
 
 Each lever must show its gain in this table before it is kept. **OPEN:** a GPU-side culling path (compute shader) once a backend lives here.
+
+### Tile pipeline (`ViewSelector` then `TileDrawPlanner` then `TileFramePlanner`)
+
+**RESEARCHED (measured, 2026-11-29).** `dotnet run -c Release -f net11.0 --project bench/Cdax.Constellation.Renderer.Benchmarks -- tiles 1000000 5000000 10000000`. Clustered 2D graph, edges = 3x nodes, budget 2M node instances and 1M edges, 4 cores, .NET 11. A frame is select, price and pack; the tree is built once.
+
+| Nodes | Edges | Build (s) | View | ms per frame | Points drawn | Lines drawn |
+|---:|---:|---:|---|---:|---:|---:|
+| 1,000,000 | 3,000,000 | 1.0 | full | 74 | 227,939 | 713,822 |
+| 1,000,000 | 3,000,000 | 1.0 | zoom 8x | 15 | 44,261 | 239,897 |
+| 1,000,000 | 3,000,000 | 1.0 | zoom 64x | 8 | 149 | 57,062 |
+| 5,000,000 | 15,000,000 | 4.5 | full | 56 | 343,815 | 802,510 |
+| 5,000,000 | 15,000,000 | 4.5 | zoom 8x | 36 | 177,178 | 629,346 |
+| 5,000,000 | 15,000,000 | 4.5 | zoom 64x | 18 | 842 | 78,718 |
+| 10,000,000 | 30,000,000 | 11.4 | full | 87 | 67,058 | 349,168 |
+| 10,000,000 | 30,000,000 | 11.4 | zoom 8x | 91 | 398,801 | 749,150 |
+| 10,000,000 | 30,000,000 | 11.4 | zoom 64x | 28 | 885 | 77,622 |
+
+Frame time no longer grows with the scene: 10M nodes costs about what 1M does, where the brute-force path would take roughly 640 ms (extrapolated from its 63 million items per second, not measured at this size). It is also not yet 16 ms; the first lever is the tile selection and the per-cell edge pass, then SIMD. 100M nodes was not run: the container has 15 GB of RAM and the build sorts several arrays of that size. **OPEN:** a streaming or out-of-core build for 100M.
 
 ## 8. Day-zero support
 

@@ -5,9 +5,16 @@ using Cdax.Constellation.Renderer.Core;
 // Usage:
 //   dotnet run -c Release --project bench/Cdax.Constellation.Renderer.Benchmarks            run the throughput table
 //   dotnet run -c Release --project bench/Cdax.Constellation.Renderer.Benchmarks -- svg <dir>   write the README sample pictures
+//   dotnet run -c Release --project bench/Cdax.Constellation.Renderer.Benchmarks -- tiles [nodes...]   tile pipeline at scale (edges = 3x nodes)
 if (args.Length >= 2 && args[0] == "svg")
 {
     WriteSamples(args[1]);
+    return 0;
+}
+
+if (args.Length >= 1 && args[0] == "tiles")
+{
+    RunTiles(args.Skip(1).Select(int.Parse).DefaultIfEmpty(1_000_000).ToArray());
     return 0;
 }
 
@@ -21,6 +28,54 @@ Run("2D  1M points, 3M edges, zoomed 8x", 1_000_000, 3_000_000, 2, 400, 8000f, Z
 Run("3D  1M points, 3M edges, orbit", 1_000_000, 3_000_000, 3, 400, 8000f, Orbit, reps: 5);
 Run("2D  5M points, 15M edges, full view", 5_000_000, 15_000_000, 2, 1000, 20000f, ZoomFull, reps: 3);
 return 0;
+
+static void RunTiles(int[] sizes)
+{
+    Console.WriteLine($"Tile pipeline (ViewSelector, TileDrawPlanner, TileFramePlanner)  |  {Environment.Version}  |  {Environment.ProcessorCount} logical cores");
+    Console.WriteLine("Frame = select + price + pack. Budget 2M node instances, 1M edges. Edges = 3x nodes.");
+    Console.WriteLine();
+    Console.WriteLine($"{"nodes",12} {"edges",12} {"build s",8}  {"grid",4} {"intra",11} {"cross",11} {"span",9}  {"view",-10} {"ms/frame",9} {"tiles",6} {"points",9} {"lines",9}");
+    foreach (int nodes in sizes)
+    {
+        int edges = nodes * 3;
+        float extent = 8000f * MathF.Sqrt(nodes / 1_000_000f);
+        SyntheticGraph g = SyntheticGraph.Create(nodes, edges, 2, Math.Max(400, nodes / 2500), extent, seed: 7);
+        long t0 = Stopwatch.GetTimestamp();
+        PointTileTree tree = PointTileTree.Build(g.Scene, g.Positions, 2);
+        double buildSeconds = Stopwatch.GetElapsedTime(t0).TotalSeconds;
+        var palette = NodeStylePalette.Build(new NodeStyleTable(nodes, new NodeStyle(1f, 1f, 1f, 1f, 3f, 0f)));
+        foreach ((string label, float zoom, float cx, float cy) in new[] { ("full", 1f, 0f, 0f), ("zoom 8x", 8f, 0.2f, 0.1f), ("zoom 64x", 64f, -0.3f, 0.2f) })
+        {
+            var camera = new Camera2D();
+            camera.ZoomAt(0f, 0f, 1920, 1080, zoom * 1080f / (extent * 2.4f));
+            camera.CenterOn(cx * extent, cy * extent);
+            ProjectionView view = ProjectionView.ForCamera2D(camera, 1920, 1080);
+            var volume = new OrthoView(camera, 1920, 1080);
+            var planner = new TileFramePlanner();
+            var draws = new List<TileDraw>();
+            TileFrameStats stats = default;
+
+            void Frame()
+            {
+                ViewSelection selection = ViewSelector.Select(tree, volume, new ViewSelectorOptions(MaxInstances: 2_000_000));
+                draws.Clear();
+                TileDrawPlanner.Plan(selection, tree, volume, 2_000_000, 1_000_000, draws);
+                stats = planner.Plan(tree, draws, palette, view);
+            }
+
+            Frame();
+            const int reps = 5;
+            long f0 = Stopwatch.GetTimestamp();
+            for (int i = 0; i < reps; i++)
+            {
+                Frame();
+            }
+
+            double ms = Stopwatch.GetElapsedTime(f0).TotalMilliseconds / reps;
+            Console.WriteLine($"{nodes,12:N0} {edges,12:N0} {buildSeconds,8:F1}  {tree.GridLevel,4} {tree.IntraEdgeCount,11:N0} {tree.CrossingEdgeCount,11:N0} {tree.SpanningEdgeCount,9:N0}  {label,-10} {ms,9:F1} {stats.NodeTiles + stats.SplatTiles,6} {stats.PointsEmitted,9:N0} {stats.EdgesEmitted,9:N0}");
+        }
+    }
+}
 
 static ProjectionView ZoomFull(SyntheticGraph g)
 {

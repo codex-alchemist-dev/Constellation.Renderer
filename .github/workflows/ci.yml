@@ -37,12 +37,21 @@ jobs:
       - uses: actions/setup-dotnet@v4
         with:
           global-json-file: global.json
-      - uses: actions/setup-dotnet@v4
+      - name: Install the .NET 12 preview SDK, if one is published
+        id: preview-sdk
+        continue-on-error: true
+        uses: actions/setup-dotnet@v4
         with:
           dotnet-version: 12.0.x
           dotnet-quality: preview
-      - run: dotnet build Constellation.Renderer.slnx -c Release
+      - name: No preview SDK yet
+        if: steps.preview-sdk.outcome != 'success'
+        run: echo "No .NET 12 preview SDK is published yet, so this advisory job has nothing to run. It starts running by itself once one exists."
+      - name: Build on the preview SDK
+        if: steps.preview-sdk.outcome == 'success'
+        run: dotnet build Constellation.Renderer.slnx -c Release
       - name: Run the net11.0 tests on the preview runtime
+        if: steps.preview-sdk.outcome == 'success'
         run: dotnet test --solution Constellation.Renderer.slnx -c Release --no-build -f net11.0
         env:
           DOTNET_ROLL_FORWARD: LatestMajor

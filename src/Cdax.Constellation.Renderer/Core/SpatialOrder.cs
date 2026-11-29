@@ -117,6 +117,24 @@ public static class SpatialOrder
         return code;
     }
 
+    /// <summary>Inverse of <see cref="Interleave"/>: recovers the x, y and z coordinates (z is 0 in 2D) from a code of <paramref name="bits"/> bits per axis.</summary>
+    internal static void Deinterleave(ulong code, int bits, int dimensions, out ulong x, out ulong y, out ulong z)
+    {
+        x = 0;
+        y = 0;
+        z = 0;
+        for (int b = 0; b < bits; b++)
+        {
+            int pos = b * dimensions;
+            x |= ((code >> (pos + dimensions - 1)) & 1UL) << b;
+            y |= ((code >> (pos + dimensions - 2)) & 1UL) << b;
+            if (dimensions == 3)
+            {
+                z |= ((code >> pos) & 1UL) << b;
+            }
+        }
+    }
+
     /// <summary>Sorts <paramref name="keys"/> and <paramref name="items"/> together, then orders each run of equal keys by item value.</summary>
     internal static void SortWithIndexTies<TKey>(TKey[] keys, int[] items)
     {
