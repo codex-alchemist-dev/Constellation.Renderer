@@ -593,7 +593,7 @@ public sealed class TileFramePlanner
             for (int entry = firstEdge; entry < end; entry += step)
             {
                 int edge = ids.IsEmpty ? entry : ids[entry];
-                if (filter is not null && primary[entry] == 0 && !filter.Accept(edge, cells[entry]))
+                if (filter is not null && primary[entry] != 0 && !filter.Accept(primary[entry], cells[entry]))
                 {
                     continue;
                 }
@@ -782,20 +782,25 @@ public sealed class TileFramePlanner
             Count++;
         }
 
-        public bool Accept(int edge, ulong key)
+        /// <summary>
+        /// False when a lower-coded cell of the edge's block is selected too, so that cell draws the edge instead. The
+        /// entry's cell is selected. <paramref name="lowerAxes"/> is the entry's stored axis mask (see
+        /// <see cref="PointTileTree.EntryPrimary"/>); the lower cells are the entry's cell with a non-empty subset of
+        /// those axes stepped down.
+        /// </summary>
+        public bool Accept(int lowerAxes, ulong key)
         {
-            ulong cell = PointTileTree.CellOfKey(key);
-            Span<ulong> block = stackalloc ulong[8];
-            int n = _tree.BlockCells(edge, _level, block);
-            if (n == 1)
+            int dims = _tree.Dimensions;
+            SpatialOrder.Deinterleave(PointTileTree.CellOfKey(key), _level, dims, out ulong x, out ulong y, out ulong z);
+            for (int subset = lowerAxes; subset > 0; subset = (subset - 1) & lowerAxes)
             {
-                return true;
-            }
-
-            // The entry's cell is selected; it draws the edge unless a lower-coded block cell is selected too.
-            for (int i = 0; i < n; i++)
-            {
-                if (block[i] < cell && IsSelected(block[i]))
+                ulong lower = SpatialOrder.Interleave(
+                    (subset & 1) != 0 ? x - 1UL : x,
+                    (subset & 2) != 0 ? y - 1UL : y,
+                    (subset & 4) != 0 ? z - 1UL : z,
+                    _level,
+                    dims);
+                if (IsSelected(lower))
                 {
                     return false;
                 }

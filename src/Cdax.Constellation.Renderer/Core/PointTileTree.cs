@@ -301,7 +301,12 @@ public sealed class PointTileTree : ITileTree
 
     private const int _levelShift = 56;
 
-    /// <summary>One byte per entry: 1 when the entry's cell is the lowest-coded cell of its edge's block (the block's corner).</summary>
+    /// <summary>
+    /// One byte per entry. Bit 0, 1 and 2 are set for the x, y and z axis along which the edge's block of cells extends
+    /// below the entry's cell. Zero means the entry's cell is the lowest-coded cell of the block (the block's corner), so
+    /// the entry always draws the edge. Otherwise the lower cells of the block are the entry's cell with any non-empty
+    /// subset of those axes stepped down by one, which needs no read of the edge's endpoints.
+    /// </summary>
     public ReadOnlySpan<byte> EntryPrimary => _entryPrimary;
 
     private static byte[] BuildPrimary(ulong[] keys, int[] edges, int[] edgePairs, ulong[] codes, int dimensions)
@@ -315,8 +320,13 @@ public sealed class PointTileTree : ITileTree
             int e = edges[i];
             SpatialOrder.Deinterleave(codes[edgePairs[2 * e]] >> shift, level, dimensions, out ulong ax, out ulong ay, out ulong az);
             SpatialOrder.Deinterleave(codes[edgePairs[(2 * e) + 1]] >> shift, level, dimensions, out ulong bx, out ulong by, out ulong bz);
-            ulong corner = SpatialOrder.Interleave(Math.Min(ax, bx), Math.Min(ay, by), Math.Min(az, bz), level, dimensions);
-            primary[i] = (byte)((keys[i] & ((1UL << _levelShift) - 1UL)) == corner ? 1 : 0);
+            ulong cell = keys[i] & ((1UL << _levelShift) - 1UL);
+            SpatialOrder.Deinterleave(cell, level, dimensions, out ulong cx, out ulong cy, out ulong cz);
+            int mask = 0;
+            mask |= cx > Math.Min(ax, bx) ? 1 : 0;
+            mask |= cy > Math.Min(ay, by) ? 2 : 0;
+            mask |= dimensions == 3 && cz > Math.Min(az, bz) ? 4 : 0;
+            primary[i] = (byte)mask;
         }
 
         return primary;
