@@ -1,5 +1,6 @@
 using System.Buffers;
 using System.Numerics;
+using System.Runtime.Intrinsics;
 
 namespace Cdax.Constellation.Renderer.Core;
 
@@ -12,12 +13,14 @@ namespace Cdax.Constellation.Renderer.Core;
 /// costs work in proportion to what is drawn, not to how many edges it holds.
 /// </param>
 /// <param name="MaxDegreeOfParallelism">Threads the plan may use. 0 means all cores, 1 means the calling thread. The result does not depend on it.</param>
+/// <param name="Vectorize">Use 256-bit SIMD for the visibility tests when the CPU has it. The result does not depend on it.</param>
 public sealed record TileFrameOptions(
     float MinEdgePixels = 1.5f,
     float EdgeFadeStartPixels = 24f,
     float MinEdgeAlpha = 0.15f,
     int ExamineFactor = 4,
-    int MaxDegreeOfParallelism = 0)
+    int MaxDegreeOfParallelism = 0,
+    bool Vectorize = true)
 {
     /// <summary>Checks the limits. Throws <see cref="ArgumentOutOfRangeException"/> when one is unusable.</summary>
     public void Validate()
@@ -95,6 +98,7 @@ public sealed class TileFramePlanner
     private PointLinePlanOptions _lineOptions = null!;
     private ClipTransform _clip;
     private int _examineFactor;
+    private bool _simd;
     private int _units;
     private int _dims;
     private float[] _pointOutput = [];
@@ -327,6 +331,7 @@ public sealed class TileFramePlanner
 
         _clip = view.Transform;
         _examineFactor = options.ExamineFactor;
+        _simd = options.Vectorize && Vector256.IsHardwareAccelerated;
         _units = units;
         _dims = tree.Dimensions;
 
@@ -405,7 +410,7 @@ public sealed class TileFramePlanner
         }
 
         (int nodeFirst, int nodeCount) = _tree.NodeRange(d.Key);
-        _nodeWritten[i] = PackPoints(_tree.Positions.Span, _dims, _palette, _clip, nodeFirst, nodeCount, _nodeCaps[i], _pointOutput, _nodeStart[i] * PointInstanceBuffer.FloatsPerInstance);
+        _nodeWritten[i] = PackPoints(_tree.Positions.Span, _dims, _palette, _clip, _simd, nodeFirst, nodeCount, _nodeCaps[i], _pointOutput, _nodeStart[i] * PointInstanceBuffer.FloatsPerInstance);
     }
 
     private void DoUnit(int i)
@@ -424,7 +429,7 @@ public sealed class TileFramePlanner
         {
             CoarseItem item = _coarse[i - _units];
             (_edgeWritten[i], _examined[i], _offscreen[i], _tooShort[i], _decimated[i]) = PackEdges(
-                positions, pairs, _dims, _clip, _view, _lineOptions, _examineFactor, item.Start, item.Count, cap, _edgeOutput, at, tree.EntryEdges, tree.EntryKeys, tree.EntryPrimary, _filters[item.Level]);
+                positions, pairs, _dims, _clip, _simd, _view, _lineOptions, _examineFactor, item.Start, item.Count, cap, _edgeOutput, at, tree.EntryEdges, tree.EntryKeys, tree.EntryPrimary, _filters[item.Level]);
             return;
         }
 
@@ -439,10 +444,10 @@ public sealed class TileFramePlanner
         int intraCap = edgeCount == 0 ? 0 : crossCount == 0 ? cap : Math.Clamp((int)((long)cap * edgeCount / both), 1, cap);
         int crossCap = cap - intraCap;
         var (w1, e1, o1, t1, d1) = intraCap > 0
-            ? PackEdges(positions, pairs, _dims, _clip, _view, _lineOptions, _examineFactor, edgeFirst, edgeCount, intraCap, _edgeOutput, at, default, default, default, null)
+            ? PackEdges(positions, pairs, _dims, _clip, _simd, _view, _lineOptions, _examineFactor, edgeFirst, edgeCount, intraCap, _edgeOutput, at, default, default, default, null)
             : default;
         var (w2, e2, o2, t2, d2) = crossCap > 0 && crossCount > 0
-            ? PackEdges(positions, pairs, _dims, _clip, _view, _lineOptions, _examineFactor, crossFirst, crossCount, crossCap, _edgeOutput, at + (w1 * EdgeInstanceBuffer.FloatsPerInstance), tree.EntryEdges, tree.EntryKeys, tree.EntryPrimary, _filters[tree.GridLevel])
+            ? PackEdges(positions, pairs, _dims, _clip, _simd, _view, _lineOptions, _examineFactor, crossFirst, crossCount, crossCap, _edgeOutput, at + (w1 * EdgeInstanceBuffer.FloatsPerInstance), tree.EntryEdges, tree.EntryKeys, tree.EntryPrimary, _filters[tree.GridLevel])
             : default;
         _edgeWritten[i] = w1 + w2;
         _examined[i] = e1 + e2;
@@ -463,6 +468,7 @@ public sealed class TileFramePlanner
         int dims,
         NodeStylePalette? palette,
         ClipTransform clip,
+        bool simd,
         int first,
         int count,
         int cap,
@@ -479,6 +485,42 @@ public sealed class TileFramePlanner
         int rank = ((first + step - 1) / step) * step;
         int end = first + count;
         int written = 0;
+        if (simd)
+        {
+            Span<float> xs = stackalloc float[8];
+            Span<float> ys = stackalloc float[8];
+            Span<float> zs = stackalloc float[8];
+            while (written < cap && rank + (7L * step) < end)
+            {
+                for (int lane = 0; lane < 8; lane++)
+                {
+                    int q = (rank + (lane * step)) * dims;
+                    xs[lane] = positions[q];
+                    ys[lane] = positions[q + 1];
+                    zs[lane] = dims == 3 ? positions[q + 2] : 0f;
+                }
+
+                clip.Clip8(Vector256.Create<float>(xs), Vector256.Create<float>(ys), Vector256.Create<float>(zs), out Vector256<float> cx8, out Vector256<float> cy8, out Vector256<float> cz8, out Vector256<float> cw8);
+                uint inside = ClipTransform.InsideMask8(cx8, cy8, cz8, cw8);
+                for (int lane = 0; lane < 8 && written < cap; lane++)
+                {
+                    if ((inside & (1u << lane)) == 0)
+                    {
+                        continue;
+                    }
+
+                    output[at] = xs[lane];
+                    output[at + 1] = ys[lane];
+                    output[at + 2] = zs[lane];
+                    output[at + 3] = palette is null ? 0f : palette.IndexOf(rank + (lane * step));
+                    at += PointInstanceBuffer.FloatsPerInstance;
+                    written++;
+                }
+
+                rank += 8 * step;
+            }
+        }
+
         for (; rank < end && written < cap; rank += step)
         {
             int p = rank * dims;
@@ -507,6 +549,7 @@ public sealed class TileFramePlanner
         ReadOnlySpan<int> pairs,
         int dims,
         ClipTransform clip,
+        bool simd,
         ProjectionView view,
         PointLinePlanOptions options,
         int examineFactor,
@@ -537,12 +580,16 @@ public sealed class TileFramePlanner
 
         int[] survivors = ArrayPool<int>.Shared.Rent(maxExamined);
         float[] alphas = ArrayPool<float>.Shared.Rent(maxExamined);
+        int[] candidate = ArrayPool<int>.Shared.Rent(maxExamined);
         try
         {
             int examined = 0;
             int offscreen = 0;
             int tooShort = 0;
             int kept = 0;
+
+            // Phase one: the stride sample, minus lines that another selected cell draws.
+            int candidates = 0;
             for (int entry = firstEdge; entry < end; entry += step)
             {
                 int edge = ids.IsEmpty ? entry : ids[entry];
@@ -551,11 +598,90 @@ public sealed class TileFramePlanner
                     continue;
                 }
 
-                examined++;
-                int a = pairs[edge * 2] * dims;
-                int b = pairs[(edge * 2) + 1] * dims;
-                clip.Clip(positions[a], positions[a + 1], dims == 3 ? positions[a + 2] : 0f, out float ax, out float ay, out float az, out float aw);
-                clip.Clip(positions[b], positions[b + 1], dims == 3 ? positions[b + 2] : 0f, out float bx, out float by, out float bz, out float bw);
+                candidate[candidates++] = edge;
+            }
+
+            examined = candidates;
+
+            // Phase two: cull and fade, eight lines at a time when SIMD is on. The vector test only ever proves a line
+            // is off screen; every other line takes the scalar path, so the result is the same either way.
+            Span<float> buffer = stackalloc float[8 * 8];
+            Span<float> gather = stackalloc float[8 * 6];
+            Span<float> xa = gather[..8];
+            Span<float> ya = gather[8..16];
+            Span<float> za = gather[16..24];
+            Span<float> xb = gather[24..32];
+            Span<float> yb = gather[32..40];
+            Span<float> zb = gather[40..48];
+            uint flagged = 0;
+            int block = -8;
+            for (int i = 0; i < candidates; i++)
+            {
+                int edge = candidate[i];
+                int lane = i - block;
+                if (simd && i + 7 < candidates && lane >= 8)
+                {
+                    block = i;
+                    lane = 0;
+                    for (int l = 0; l < 8; l++)
+                    {
+                        int e = candidate[i + l];
+                        int pa = pairs[e * 2] * dims;
+                        int pb = pairs[(e * 2) + 1] * dims;
+                        xa[l] = positions[pa];
+                        ya[l] = positions[pa + 1];
+                        za[l] = dims == 3 ? positions[pa + 2] : 0f;
+                        xb[l] = positions[pb];
+                        yb[l] = positions[pb + 1];
+                        zb[l] = dims == 3 ? positions[pb + 2] : 0f;
+                    }
+
+                    clip.Clip8(Vector256.Create<float>(xa), Vector256.Create<float>(ya), Vector256.Create<float>(za), out Vector256<float> ax8, out Vector256<float> ay8, out Vector256<float> az8, out Vector256<float> aw8);
+                    clip.Clip8(Vector256.Create<float>(xb), Vector256.Create<float>(yb), Vector256.Create<float>(zb), out Vector256<float> bx8, out Vector256<float> by8, out Vector256<float> bz8, out Vector256<float> bw8);
+                    flagged = ClipTransform.OffscreenMask8(ax8, ay8, az8, aw8, bx8, by8, bz8, bw8);
+                    ax8.CopyTo(buffer);
+                    ay8.CopyTo(buffer[8..]);
+                    az8.CopyTo(buffer[16..]);
+                    aw8.CopyTo(buffer[24..]);
+                    bx8.CopyTo(buffer[32..]);
+                    by8.CopyTo(buffer[40..]);
+                    bz8.CopyTo(buffer[48..]);
+                    bw8.CopyTo(buffer[56..]);
+                }
+
+                float ax;
+                float ay;
+                float az;
+                float aw;
+                float bx;
+                float by;
+                float bz;
+                float bw;
+                if (lane >= 0 && lane < 8 && block >= 0)
+                {
+                    if ((flagged & (1u << lane)) != 0)
+                    {
+                        offscreen++;
+                        continue;
+                    }
+
+                    ax = buffer[lane];
+                    ay = buffer[8 + lane];
+                    az = buffer[16 + lane];
+                    aw = buffer[24 + lane];
+                    bx = buffer[32 + lane];
+                    by = buffer[40 + lane];
+                    bz = buffer[48 + lane];
+                    bw = buffer[56 + lane];
+                }
+                else
+                {
+                    int a = pairs[edge * 2] * dims;
+                    int b = pairs[(edge * 2) + 1] * dims;
+                    clip.Clip(positions[a], positions[a + 1], dims == 3 ? positions[a + 2] : 0f, out ax, out ay, out az, out aw);
+                    clip.Clip(positions[b], positions[b + 1], dims == 3 ? positions[b + 2] : 0f, out bx, out by, out bz, out bw);
+                }
+
                 if ((ProjectionView.OutcodeClip(ax, ay, az, aw) & ProjectionView.OutcodeClip(bx, by, bz, bw)) != 0)
                 {
                     offscreen++;
@@ -604,6 +730,7 @@ public sealed class TileFramePlanner
         {
             ArrayPool<int>.Shared.Return(survivors);
             ArrayPool<float>.Shared.Return(alphas);
+            ArrayPool<int>.Shared.Return(candidate);
         }
     }
 

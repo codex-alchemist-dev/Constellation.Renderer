@@ -36,7 +36,7 @@ static void RunTiles(int[] sizes)
     Console.WriteLine();
     Console.WriteLine($"{"nodes",12} {"edges",12} {"build s",8}  {"grid",4} {"intra",11} {"cross",11} {"span",9}  {"view",-10} {"mean ms",9} {"p95 ms",8} {"select",8} {"pack",8} {"tiles",6} {"points",9} {"lines",9}");
     int edgeBudget = int.TryParse(Environment.GetEnvironmentVariable("EDGE_BUDGET"), out int eb) ? eb : 1_000_000;
-    Console.WriteLine($"Edge budget {edgeBudget:N0} (EDGE_BUDGET overrides).");
+    Console.WriteLine($"Edge budget {edgeBudget:N0} (EDGE_BUDGET overrides; VECTORIZE=0 turns SIMD off).");
     foreach (int nodes in sizes)
     {
         int edges = nodes * 3;
@@ -67,7 +67,7 @@ static void RunTiles(int[] sizes)
                 draws.Clear();
                 TileDrawPlanner.Plan(selection, tree, volume, 2_000_000, edgeBudget, draws);
                 long s1 = Stopwatch.GetTimestamp();
-                stats = planner.Plan(tree, draws, palette, view);
+                stats = planner.Plan(tree, draws, palette, view, new TileFrameOptions { Vectorize = Environment.GetEnvironmentVariable("VECTORIZE") != "0" });
                 selectMs += Stopwatch.GetElapsedTime(s0, s1).TotalMilliseconds;
                 packMs += Stopwatch.GetElapsedTime(s1).TotalMilliseconds;
                 frameMs.Add(Stopwatch.GetElapsedTime(s0).TotalMilliseconds);

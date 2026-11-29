@@ -85,6 +85,8 @@ Alternatives weighed: filing a line in every tile its bounding box overlaps (ent
 
 **Parallelism (DECIDED).** Work is cut into fixed chunks of 32,768 items. Each chunk is processed independently, and outputs are joined in chunk order by a prefix sum. The result is identical for one thread or many. Tests assert this.
 
+**SIMD visibility tests (DECIDED).** `TileFramePlanner` tests eight points, or eight lines, at a time with 256-bit vectors when the CPU has them (`TileFrameOptions.Vectorize`, on by default). A vector lane computes the clip-space sum in the same order as the scalar code, with no fused multiply-add, so it matches the scalar result bit for bit. The vector test for lines only proves a line is off screen (both ends beyond the same plane with a finite positive w); every other line takes the scalar path, so output is the same with SIMD on or off, and a test pins that in 2D and 3D, including an eye inside the cloud. Measured gain at 1M points is about 5 to 10 percent of frame time: the cost is dominated by gathering strided positions from memory, not by the arithmetic. A packed (structure-of-arrays) position copy is the next step if more is needed.
+
 **No per-frame allocation (DECIDED).** `TileFramePlanner` keeps its per-tile and per-cell work arrays, its cell lists, its crossing filters and its output buffers between frames. They grow to the largest frame seen and are then reused, and the parallel passes read the frame from fields instead of capturing locals. A serial steady-state frame allocates at most a few hundred bytes (a test pins this); the parallel path adds only the allocations of `Parallel.For`.
 
 ## 6. Backends

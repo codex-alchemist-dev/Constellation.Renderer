@@ -1,4 +1,5 @@
 using System.Runtime.CompilerServices;
+using System.Runtime.Intrinsics;
 
 namespace Cdax.Constellation.Renderer.Core;
 
@@ -249,5 +250,55 @@ internal readonly struct ClipTransform
         cy = (_m1 * x) + (_m5 * y) + (_m9 * z) + _m13;
         cz = (_m2 * x) + (_m6 * y) + (_m10 * z) + _m14;
         cw = (_m3 * x) + (_m7 * y) + (_m11 * z) + _m15;
+    }
+
+    /// <summary>
+    /// Eight points to clip space at once. Each lane is the same sum in the same order as <see cref="Clip"/> (separate
+    /// multiply and add, no fused multiply-add), so a lane equals the scalar result bit for bit.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public void Clip8(Vector256<float> x, Vector256<float> y, Vector256<float> z, out Vector256<float> cx, out Vector256<float> cy, out Vector256<float> cz, out Vector256<float> cw)
+    {
+        cx = (Vector256.Create(_m0) * x) + (Vector256.Create(_m4) * y) + (Vector256.Create(_m8) * z) + Vector256.Create(_m12);
+        cy = (Vector256.Create(_m1) * x) + (Vector256.Create(_m5) * y) + (Vector256.Create(_m9) * z) + Vector256.Create(_m13);
+        cz = (Vector256.Create(_m2) * x) + (Vector256.Create(_m6) * y) + (Vector256.Create(_m10) * z) + Vector256.Create(_m14);
+        cw = (Vector256.Create(_m3) * x) + (Vector256.Create(_m7) * y) + (Vector256.Create(_m11) * z) + Vector256.Create(_m15);
+    }
+
+    /// <summary>
+    /// Bit i is set when lane i is inside the view volume, which is exactly when
+    /// <see cref="ProjectionView.OutcodeClip"/> returns 0 for that lane.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static uint InsideMask8(Vector256<float> cx, Vector256<float> cy, Vector256<float> cz, Vector256<float> cw)
+    {
+        // A finite positive w that bounds x, y and z also proves they are finite; NaN fails every comparison.
+        Vector256<float> inside = Vector256.GreaterThan(cw, Vector256<float>.Zero) & Vector256.LessThan(cw, Vector256.Create(float.PositiveInfinity));
+        Vector256<float> negW = -cw;
+        inside &= Vector256.GreaterThanOrEqual(cx, negW) & Vector256.LessThanOrEqual(cx, cw);
+        inside &= Vector256.GreaterThanOrEqual(cy, negW) & Vector256.LessThanOrEqual(cy, cw);
+        inside &= Vector256.GreaterThanOrEqual(cz, Vector256<float>.Zero) & Vector256.LessThanOrEqual(cz, cw);
+        return inside.ExtractMostSignificantBits();
+    }
+
+    /// <summary>
+    /// Bit i is set when edge i is certainly off screen: both ends have a finite positive w and are beyond the same
+    /// plane. A clear bit means "not proven"; the scalar test decides. A set bit never disagrees with the scalar test.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static uint OffscreenMask8(
+        Vector256<float> ax, Vector256<float> ay, Vector256<float> az, Vector256<float> aw,
+        Vector256<float> bx, Vector256<float> by, Vector256<float> bz, Vector256<float> bw)
+    {
+        Vector256<float> inf = Vector256.Create(float.PositiveInfinity);
+        Vector256<float> valid = Vector256.GreaterThan(aw, Vector256<float>.Zero) & Vector256.LessThan(aw, inf)
+            & Vector256.GreaterThan(bw, Vector256<float>.Zero) & Vector256.LessThan(bw, inf);
+        Vector256<float> out_ = (Vector256.LessThan(ax, -aw) & Vector256.LessThan(bx, -bw))
+            | (Vector256.GreaterThan(ax, aw) & Vector256.GreaterThan(bx, bw))
+            | (Vector256.LessThan(ay, -aw) & Vector256.LessThan(by, -bw))
+            | (Vector256.GreaterThan(ay, aw) & Vector256.GreaterThan(by, bw))
+            | (Vector256.LessThan(az, Vector256<float>.Zero) & Vector256.LessThan(bz, Vector256<float>.Zero))
+            | (Vector256.GreaterThan(az, aw) & Vector256.GreaterThan(bz, bw));
+        return (out_ & valid).ExtractMostSignificantBits();
     }
 }
