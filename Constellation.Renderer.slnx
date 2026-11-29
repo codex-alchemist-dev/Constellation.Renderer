@@ -1,0 +1,4 @@
+<Solution>
+  <Project Path="src/Cdax.Constellation.Renderer/Cdax.Constellation.Renderer.csproj" />
+  <Project Path="tests/Cdax.Constellation.Renderer.Tests/Cdax.Constellation.Renderer.Tests.csproj" />
+</Solution>
