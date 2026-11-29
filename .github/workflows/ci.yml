@@ -34,7 +34,11 @@ jobs:
     continue-on-error: true
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-dotnet@v4
+      - name: Set up the pinned SDK
+        id: base-sdk
+        # A runner that cannot install the global.json pin skips the advisory steps instead of failing the job.
+        continue-on-error: true
+        uses: actions/setup-dotnet@v4
         with:
           global-json-file: global.json
       - name: Install the .NET 12 preview SDK, if one is published
@@ -48,10 +52,10 @@ jobs:
         if: steps.preview-sdk.outcome != 'success'
         run: echo "No .NET 12 preview SDK is published yet, so this advisory job has nothing to run. It starts running by itself once one exists."
       - name: Build on the preview SDK
-        if: steps.preview-sdk.outcome == 'success'
+        if: steps.preview-sdk.outcome == 'success' && steps.base-sdk.outcome == 'success'
         run: dotnet build Constellation.Renderer.slnx -c Release
       - name: Run the net11.0 tests on the preview runtime
-        if: steps.preview-sdk.outcome == 'success'
+        if: steps.preview-sdk.outcome == 'success' && steps.base-sdk.outcome == 'success'
         run: dotnet test --solution Constellation.Renderer.slnx -c Release --no-build -f net11.0
         env:
           DOTNET_ROLL_FORWARD: LatestMajor
