@@ -315,46 +315,46 @@ public sealed class PointTileTreeTests
 
         ReadOnlySpan<int> pairs = tree.Scene.EdgePairs.Span;
         ReadOnlySpan<ulong> codes = tree.SortedCodes.Span;
-        int shift = dimensions * (tree.MaxLevel - tree.GridLevel);
         Span<ulong> block = stackalloc ulong[8];
-        for (int e = 0; e < tree.Scene.EdgeCount; e++)
-        {
-            ulong ca = codes[pairs[2 * e]] >> shift;
-            ulong cb = codes[pairs[(2 * e) + 1]] >> shift;
-            if (e < tree.IntraEdgeCount)
-            {
-                Assert.Equal(ca, cb);
-                continue;
-            }
 
-            Assert.NotEqual(ca, cb);
-            if (e < tree.IntraEdgeCount + tree.CrossingEdgeCount)
-            {
-                int n = tree.BlockCells(e, block);
-                Assert.InRange(n, 2, 1 << dimensions);
-                Assert.Contains(ca, block[..n].ToArray());
-                Assert.Contains(cb, block[..n].ToArray());
-            }
+        int gridShift = dimensions * (tree.MaxLevel - tree.GridLevel);
+        for (int e = 0; e < tree.IntraEdgeCount; e++)
+        {
+            Assert.Equal(codes[pairs[2 * e]] >> gridShift, codes[pairs[(2 * e) + 1]] >> gridShift);
         }
 
-        // Every crossing edge is listed once per block cell, and entries are sorted by cell.
-        ReadOnlySpan<ulong> cells = tree.CrossingCells;
-        var listed = new Dictionary<int, int>();
-        for (int i = 0; i < cells.Length; i++)
+        // Entries: sorted by key, one per block cell of each non-intra edge, filed at the finest level where the endpoints
+        // share or neighbour a cell. Crossing edges sit at the grid level, spanning edges above it.
+        ReadOnlySpan<ulong> keys = tree.EntryKeys;
+        ReadOnlySpan<int> entryEdges = tree.EntryEdges;
+        var listed = new Dictionary<int, (int Level, int Times)>();
+        for (int i = 0; i < keys.Length; i++)
         {
             if (i > 0)
             {
-                Assert.True(cells[i - 1] <= cells[i]);
+                Assert.True(keys[i - 1] <= keys[i]);
             }
 
-            int edge = tree.CrossingEdgeIds[i];
-            listed[edge] = listed.GetValueOrDefault(edge) + 1;
+            int edge = entryEdges[i];
+            int level = PointTileTree.LevelOfKey(keys[i]);
+            Assert.True(edge >= tree.IntraEdgeCount);
+            Assert.InRange(level, 0, tree.GridLevel);
+            Assert.Equal(edge < tree.IntraEdgeCount + tree.CrossingEdgeCount, level == tree.GridLevel);
+            listed.TryGetValue(edge, out (int Level, int Times) have);
+            Assert.True(have.Times == 0 || have.Level == level);
+            listed[edge] = (level, have.Times + 1);
         }
 
-        Assert.Equal(tree.CrossingEdgeCount, listed.Count);
-        foreach ((int edge, int times) in listed)
+        Assert.Equal(tree.Scene.EdgeCount - tree.IntraEdgeCount, listed.Count);
+        foreach ((int edge, (int level, int times)) in listed)
         {
-            Assert.Equal(tree.BlockCells(edge, block), times);
+            int n = tree.BlockCells(edge, level, block);
+            Assert.Equal(n, times);
+            int shift = dimensions * (tree.MaxLevel - level);
+            ulong ca = codes[pairs[2 * edge]] >> shift;
+            ulong cb = codes[pairs[(2 * edge) + 1]] >> shift;
+            Assert.Contains(ca, block[..n].ToArray());
+            Assert.Contains(cb, block[..n].ToArray());
         }
     }
 }
