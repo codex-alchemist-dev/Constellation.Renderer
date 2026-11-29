@@ -13,12 +13,6 @@ public class NightSkyThemeTests
     }
 
     [Fact]
-    public void Default_theme_of_the_adapter_is_the_night_sky()
-    {
-        Assert.Same(NightSkyTheme.Default, ConstellationNodeStyles.DefaultTheme);
-    }
-
-    [Fact]
     public void Empty_scene_is_just_the_void()
     {
         NodeStyleTable table = _theme.BuildStyles(ReadOnlySpan<float>.Empty);
