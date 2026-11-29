@@ -34,7 +34,7 @@ static void RunTiles(int[] sizes)
     Console.WriteLine($"Tile pipeline (ViewSelector, TileDrawPlanner, TileFramePlanner)  |  {Environment.Version}  |  {Environment.ProcessorCount} logical cores");
     Console.WriteLine("Frame = select + price + pack. Budget 2M node instances, 1M edges. Edges = 3x nodes.");
     Console.WriteLine();
-    Console.WriteLine($"{"nodes",12} {"edges",12} {"build s",8}  {"grid",4} {"intra",11} {"cross",11} {"span",9}  {"view",-10} {"ms/frame",9} {"tiles",6} {"points",9} {"lines",9}");
+    Console.WriteLine($"{"nodes",12} {"edges",12} {"build s",8}  {"grid",4} {"intra",11} {"cross",11} {"span",9}  {"view",-10} {"ms/frame",9} {"max",8} {"select",8} {"pack",8} {"tiles",6} {"points",9} {"lines",9}");
     foreach (int nodes in sizes)
     {
         int edges = nodes * 3;
@@ -54,17 +54,28 @@ static void RunTiles(int[] sizes)
             var planner = new TileFramePlanner();
             var draws = new List<TileDraw>();
             TileFrameStats stats = default;
+            double selectMs = 0;
+            double packMs = 0;
+            var frameMs = new List<double>();
 
             void Frame()
             {
+                long s0 = Stopwatch.GetTimestamp();
                 ViewSelection selection = ViewSelector.Select(tree, volume, new ViewSelectorOptions(MaxInstances: 2_000_000));
                 draws.Clear();
                 TileDrawPlanner.Plan(selection, tree, volume, 2_000_000, 1_000_000, draws);
+                long s1 = Stopwatch.GetTimestamp();
                 stats = planner.Plan(tree, draws, palette, view);
+                selectMs += Stopwatch.GetElapsedTime(s0, s1).TotalMilliseconds;
+                packMs += Stopwatch.GetElapsedTime(s1).TotalMilliseconds;
+                frameMs.Add(Stopwatch.GetElapsedTime(s0).TotalMilliseconds);
             }
 
             Frame();
-            const int reps = 5;
+            selectMs = 0;
+            packMs = 0;
+            frameMs.Clear();
+            const int reps = 20;
             long f0 = Stopwatch.GetTimestamp();
             for (int i = 0; i < reps; i++)
             {
@@ -72,7 +83,7 @@ static void RunTiles(int[] sizes)
             }
 
             double ms = Stopwatch.GetElapsedTime(f0).TotalMilliseconds / reps;
-            Console.WriteLine($"{nodes,12:N0} {edges,12:N0} {buildSeconds,8:F1}  {tree.GridLevel,4} {tree.IntraEdgeCount,11:N0} {tree.CrossingEdgeCount,11:N0} {tree.SpanningEdgeCount,9:N0}  {label,-10} {ms,9:F1} {stats.NodeTiles + stats.SplatTiles,6} {stats.PointsEmitted,9:N0} {stats.EdgesEmitted,9:N0}");
+            Console.WriteLine($"{nodes,12:N0} {edges,12:N0} {buildSeconds,8:F1}  {tree.GridLevel,4} {tree.IntraEdgeCount,11:N0} {tree.CrossingEdgeCount,11:N0} {tree.SpanningEdgeCount,9:N0}  {label,-10} {ms,9:F1} {frameMs.Max(),8:F1} {selectMs / reps,8:F1} {packMs / reps,8:F1} {stats.NodeTiles + stats.SplatTiles,6} {stats.PointsEmitted,9:N0} {stats.EdgesEmitted,9:N0}");
         }
     }
 }
