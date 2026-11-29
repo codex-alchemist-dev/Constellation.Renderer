@@ -17,6 +17,7 @@ public sealed class PointTileTree : ITileTree
     private readonly int _cellShift;
     private readonly ulong[] _entryKeys;
     private readonly int[] _entryEdges;
+    private readonly byte[] _entryPrimary;
 
     private PointTileTree(
         RenderScene scene,
@@ -51,6 +52,7 @@ public sealed class PointTileTree : ITileTree
         CrossingEdgeCount = crossingCount;
         _entryKeys = crossCells;
         _entryEdges = crossEdges;
+        _entryPrimary = BuildPrimary(crossCells, crossEdges, edgePairs, codes, dimensions);
         _edgeLow = new int[intraCount];
         for (int e = 0; e < _edgeLow.Length; e++)
         {
@@ -298,6 +300,27 @@ public sealed class PointTileTree : ITileTree
     }
 
     private const int _levelShift = 56;
+
+    /// <summary>One byte per entry: 1 when the entry's cell is the lowest-coded cell of its edge's block (the block's corner).</summary>
+    public ReadOnlySpan<byte> EntryPrimary => _entryPrimary;
+
+    private static byte[] BuildPrimary(ulong[] keys, int[] edges, int[] edgePairs, ulong[] codes, int dimensions)
+    {
+        int maxLevel = dimensions == 3 ? SpatialOrder.Bits3D : SpatialOrder.Bits2D;
+        var primary = new byte[keys.Length];
+        for (int i = 0; i < keys.Length; i++)
+        {
+            int level = (int)(keys[i] >> _levelShift);
+            int shift = dimensions * (maxLevel - level);
+            int e = edges[i];
+            SpatialOrder.Deinterleave(codes[edgePairs[2 * e]] >> shift, level, dimensions, out ulong ax, out ulong ay, out ulong az);
+            SpatialOrder.Deinterleave(codes[edgePairs[(2 * e) + 1]] >> shift, level, dimensions, out ulong bx, out ulong by, out ulong bz);
+            ulong corner = SpatialOrder.Interleave(Math.Min(ax, bx), Math.Min(ay, by), Math.Min(az, bz), level, dimensions);
+            primary[i] = (byte)((keys[i] & ((1UL << _levelShift) - 1UL)) == corner ? 1 : 0);
+        }
+
+        return primary;
+    }
 
     private static ulong EntryKey(int level, ulong cell) => ((ulong)level << _levelShift) | cell;
 

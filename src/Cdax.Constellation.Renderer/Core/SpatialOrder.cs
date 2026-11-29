@@ -102,36 +102,72 @@ public static class SpatialOrder
     /// </summary>
     internal static ulong Interleave(ulong x, ulong y, ulong z, int bits, int dimensions)
     {
-        ulong code = 0;
-        for (int b = 0; b < bits; b++)
-        {
-            int pos = b * dimensions;
-            code |= ((x >> b) & 1UL) << (pos + dimensions - 1);
-            code |= ((y >> b) & 1UL) << (pos + dimensions - 2);
-            if (dimensions == 3)
-            {
-                code |= ((z >> b) & 1UL) << pos;
-            }
-        }
+        ulong mask = bits >= 64 ? ulong.MaxValue : (1UL << bits) - 1UL;
+        x &= mask;
+        y &= mask;
+        return dimensions == 3
+            ? (Spread3(x) << 2) | (Spread3(y) << 1) | Spread3(z & mask)
+            : (Spread2(x) << 1) | Spread2(y);
+    }
 
-        return code;
+    private static ulong Spread2(ulong v)
+    {
+        v = (v | (v << 16)) & 0x0000FFFF0000FFFFUL;
+        v = (v | (v << 8)) & 0x00FF00FF00FF00FFUL;
+        v = (v | (v << 4)) & 0x0F0F0F0F0F0F0F0FUL;
+        v = (v | (v << 2)) & 0x3333333333333333UL;
+        v = (v | (v << 1)) & 0x5555555555555555UL;
+        return v;
+    }
+
+    private static ulong Spread3(ulong v)
+    {
+        v &= 0x1FFFFFUL;
+        v = (v | (v << 32)) & 0x1F00000000FFFFUL;
+        v = (v | (v << 16)) & 0x1F0000FF0000FFUL;
+        v = (v | (v << 8)) & 0x100F00F00F00F00FUL;
+        v = (v | (v << 4)) & 0x10C30C30C30C30C3UL;
+        v = (v | (v << 2)) & 0x1249249249249249UL;
+        return v;
+    }
+
+    private static ulong Compact2(ulong v)
+    {
+        v &= 0x5555555555555555UL;
+        v = (v | (v >> 1)) & 0x3333333333333333UL;
+        v = (v | (v >> 2)) & 0x0F0F0F0F0F0F0F0FUL;
+        v = (v | (v >> 4)) & 0x00FF00FF00FF00FFUL;
+        v = (v | (v >> 8)) & 0x0000FFFF0000FFFFUL;
+        v = (v | (v >> 16)) & 0x00000000FFFFFFFFUL;
+        return v;
+    }
+
+    private static ulong Compact3(ulong v)
+    {
+        v &= 0x1249249249249249UL;
+        v = (v | (v >> 2)) & 0x10C30C30C30C30C3UL;
+        v = (v | (v >> 4)) & 0x100F00F00F00F00FUL;
+        v = (v | (v >> 8)) & 0x1F0000FF0000FFUL;
+        v = (v | (v >> 16)) & 0x1F00000000FFFFUL;
+        v = (v | (v >> 32)) & 0x1FFFFFUL;
+        return v;
     }
 
     /// <summary>Inverse of <see cref="Interleave"/>: recovers the x, y and z coordinates (z is 0 in 2D) from a code of <paramref name="bits"/> bits per axis.</summary>
     internal static void Deinterleave(ulong code, int bits, int dimensions, out ulong x, out ulong y, out ulong z)
     {
-        x = 0;
-        y = 0;
-        z = 0;
-        for (int b = 0; b < bits; b++)
+        ulong mask = bits >= 64 ? ulong.MaxValue : (1UL << bits) - 1UL;
+        if (dimensions == 3)
         {
-            int pos = b * dimensions;
-            x |= ((code >> (pos + dimensions - 1)) & 1UL) << b;
-            y |= ((code >> (pos + dimensions - 2)) & 1UL) << b;
-            if (dimensions == 3)
-            {
-                z |= ((code >> pos) & 1UL) << b;
-            }
+            x = Compact3(code >> 2) & mask;
+            y = Compact3(code >> 1) & mask;
+            z = Compact3(code) & mask;
+        }
+        else
+        {
+            x = Compact2(code >> 1) & mask;
+            y = Compact2(code) & mask;
+            z = 0;
         }
     }
 

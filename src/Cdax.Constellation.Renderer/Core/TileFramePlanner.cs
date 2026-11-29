@@ -279,7 +279,7 @@ public sealed class TileFramePlanner
             {
                 (int level, int cStart, int cCount) = coarse[i - units];
                 (edgeWritten[i], examined[i], offscreen[i], tooShort[i], decimated[i]) = PackEdges(
-                    positions, pairs, dims, clip, view, lineOptions, options.ExamineFactor, cStart, cCount, cap, edges, at, tree.EntryEdges, tree.EntryKeys, filters[level]);
+                    positions, pairs, dims, clip, view, lineOptions, options.ExamineFactor, cStart, cCount, cap, edges, at, tree.EntryEdges, tree.EntryKeys, tree.EntryPrimary, filters[level]);
                 return;
             }
 
@@ -294,10 +294,10 @@ public sealed class TileFramePlanner
             int intraCap = edgeCount == 0 ? 0 : crossCount == 0 ? cap : Math.Clamp((int)((long)cap * edgeCount / both), 1, cap);
             int crossCap = cap - intraCap;
             var (w1, e1, o1, t1, d1) = intraCap > 0
-                ? PackEdges(positions, pairs, dims, clip, view, lineOptions, options.ExamineFactor, edgeFirst, edgeCount, intraCap, edges, at, default, default, null)
+                ? PackEdges(positions, pairs, dims, clip, view, lineOptions, options.ExamineFactor, edgeFirst, edgeCount, intraCap, edges, at, default, default, default, null)
                 : default;
             var (w2, e2, o2, t2, d2) = crossCap > 0 && crossCount > 0
-                ? PackEdges(positions, pairs, dims, clip, view, lineOptions, options.ExamineFactor, crossFirst, crossCount, crossCap, edges, at + (w1 * EdgeInstanceBuffer.FloatsPerInstance), tree.EntryEdges, tree.EntryKeys, filter)
+                ? PackEdges(positions, pairs, dims, clip, view, lineOptions, options.ExamineFactor, crossFirst, crossCount, crossCap, edges, at + (w1 * EdgeInstanceBuffer.FloatsPerInstance), tree.EntryEdges, tree.EntryKeys, tree.EntryPrimary, filter)
                 : default;
             edgeWritten[i] = w1 + w2;
             examined[i] = e1 + e2;
@@ -410,6 +410,7 @@ public sealed class TileFramePlanner
         int at,
         ReadOnlySpan<int> ids,
         ReadOnlySpan<ulong> cells,
+        ReadOnlySpan<byte> primary,
         CrossingFilter? filter)
     {
         if (count == 0)
@@ -438,7 +439,7 @@ public sealed class TileFramePlanner
             for (int entry = firstEdge; entry < end; entry += step)
             {
                 int edge = ids.IsEmpty ? entry : ids[entry];
-                if (filter is not null && !filter.Accept(edge, cells[entry]))
+                if (filter is not null && primary[entry] == 0 && !filter.Accept(edge, cells[entry]))
                 {
                     continue;
                 }
@@ -515,16 +516,16 @@ public sealed class TileFramePlanner
                 return true;
             }
 
-            ulong best = ulong.MaxValue;
+            // The entry's cell is selected; it draws the edge unless a lower-coded block cell is selected too.
             for (int i = 0; i < n; i++)
             {
-                if (block[i] < best && Selected(block[i]))
+                if (block[i] < cell && Selected(block[i]))
                 {
-                    best = block[i];
+                    return false;
                 }
             }
 
-            return best == cell;
+            return true;
         }
 
         private bool Selected(ulong code)
