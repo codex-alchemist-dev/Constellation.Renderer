@@ -121,7 +121,7 @@ Run it yourself:
 dotnet run -c Release --project bench/Cdax.Constellation.Renderer.Benchmarks
 ```
 
-**What these numbers mean.** This table is the brute-force `PointLinePlanner`, which looks at every point and line each frame, so a 4-million-item scene costs about 60 ms on four cores, not 16. That is already a usable baseline for a scene that changes every frame, and it is not the finish line. The next gains are planned in the [design document](docs/design/01-point-line-renderer.md#7-benchmarks): use the tile pipeline (`ViewSelector` → `TileDrawPlanner` → `TileFramePlanner`), which touches only what a view shows: measured at 10M points and 30M lines it takes 28 to 91 ms a frame, against about 640 ms estimated for the brute-force path (table in the design document), reuse last frame's visible set, measure Morton ordering, and use SIMD. Each one has to show its win in this table before it is kept.
+**What these numbers mean.** This table is the brute-force `PointLinePlanner`, which looks at every point and line each frame, so a 4-million-item scene costs about 60 ms on four cores, not 16. That is already a usable baseline for a scene that changes every frame, and it is not the finish line. The next gains are planned in the [design document](docs/design/01-point-line-renderer.md#7-benchmarks): use the tile pipeline (`ViewSelector` → `TileDrawPlanner` → `TileFramePlanner`), which touches only what a view shows: measured at 10M points and 30M lines it takes 28 to 57 ms a frame, against about 640 ms estimated for the brute-force path (table in the design document), reuse last frame's visible set, measure Morton ordering, and use SIMD. Each one has to show its win in this table before it is kept.
 
 ---
 
@@ -155,7 +155,7 @@ There is no index buffer and no per-vertex data, and nothing to batch by materia
 The goal is a very large, very fast renderer for connected points. The order of work, from the [design document](docs/design/01-point-line-renderer.md):
 
 1. **Done:** the planning core, 2D and 3D cameras, budgets, stable decimation, instance buffers, benchmark and sample tools.
-2. **Next:** SIMD outcodes and a faster tile selection. Tile culling and Morton ordering are built and measured to 10M points; no visible line is dropped for crossing a tile border (a test checks it against the brute-force planner).
+2. **Next:** a faster packing pass (the cost at 10M points is there, not in tile selection), then SIMD outcodes, aiming at 16 ms; and an out-of-core or streamed tree build for 100M points, which does not fit in this container's memory today. Tile culling and Morton ordering are built and measured to 10M points; no visible line is dropped for crossing a tile border (a test checks it against the brute-force planner).
 3. **Then:** move the Vulkan backend here from Bazaar once the planner contract settles, with a GPU culling path.
 4. **Later:** more backends, labels and icons in 3D, anti-aliasing and line-join work.
 

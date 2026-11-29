@@ -69,17 +69,19 @@ The planner runs these steps for every frame, in order.
 
 `PointTileTree` is a data-backed `ITileTree` over points sorted in Morton order (`SpatialOrder`); a tile is a contiguous rank range, found by binary search. Thinned tiles use nested power-of-two stride sampling on the global rank, so a point kept at a tight budget is kept at a looser one, and the cost is only what is drawn. Work per frame is bounded by the draw budget, not by the scene size.
 
-**Lines that cross tiles (DECIDED).** A visible line must never be dropped because its owning tile is off-screen. `PointTileTree` therefore sorts every edge into one of three classes at build time, using a grid whose level is chosen so a cell holds about `LeafCapacity` nodes:
+**Lines that cross tiles (DECIDED).** A visible line must never be dropped because its owning tile is off-screen, and a frame must never scan every long line. `PointTileTree` therefore files every edge at build time, using a grid whose level G is chosen so a cell holds about `LeafCapacity` nodes:
 
-| Class | Rule | How a frame finds it |
-|---|---|---|
-| Intra | both endpoints in one cell | The cell's node range (edges sorted by low endpoint). |
-| Crossing | endpoints in adjacent cells (at most one cell apart on every axis) | Listed once in every cell of its bounding block (at most 4 in 2D, 8 in 3D), so any cell it touches finds it. |
-| Spanning | skips at least one whole cell | One short list, tested every frame (sampled by the same stride and examine cap as any tile). Gets one eighth of the edge budget. |
+| Class | Rule | Where it is filed | How a frame finds it |
+|---|---|---|---|
+| Intra | both endpoints in one level-G cell | the cell's node range (edges sorted by low endpoint) | the cell's node range |
+| Crossing | endpoints in adjacent level-G cells | once in every cell of its bounding block (at most 4 in 2D, 8 in 3D) | those cells |
+| Spanning | skips at least one whole cell | at the finest coarser level where its endpoints share or neighbour a cell (level 0 is one cell, so every line has a level), once per cell of the block there | the coarse cells that overlap the selected tiles |
 
-A tile finer than the grid draws its edges through its ancestor cell, so each cell is processed once per frame. A crossing edge can appear in several selected cells; it is drawn only from the lowest-coded cell of its block that is selected, so it appears once. Only tiles that get an edge budget (full-detail leaves) take part; lines of thinned tiles stay with the cluster bundles, as before. With budgets large enough that nothing is thinned, the tile pipeline emits exactly the lines the brute-force planner emits; a test asserts it in 2D and 3D, zoomed in and out, on a scene with short, crossing and spanning lines.
+The segment between two same-or-adjacent cells lies inside their bounding block, so any tile the segment passes through has an ancestor cell in the block; that is why a frame that visits the cells overlapping its selected tiles, at every level, finds every visible line. A tile finer than the grid draws its edges through its ancestor cell, so each cell is processed once. A line listed in several selected cells of its level is drawn only from the lowest-coded one, so it appears once. Only tiles that get an edge budget (full-detail leaves) take part; lines of thinned tiles stay with the cluster bundles, as before.
 
-Alternatives weighed: registering every line in every tile its bounding box overlaps (entries grow with line length, so long lines cost thousands of entries and memory) and a spanning list alone (grows with every line that crosses a cell border, here about a third of all lines). The hybrid keeps entries to at most 2^d per short line and the always-tested list to the few long ones. **OPEN:** the stride sample of the spanning list is taken before the view cull, so a zoomed-in frame spends part of that slice on lines that are off-screen; a spatial index over spanning lines would fix it.
+Cost is bounded by budget, not scene size: each cell or coarse level is sampled at an even stride, at most `ExamineFactor` times its share of the edge budget, and spanning lines get one thirty-second of the budget. With budgets large enough that nothing is thinned the tile pipeline emits exactly the lines the brute-force planner emits; a test asserts it in 2D and 3D, zoomed in and out, on a scene where most lines are spanning.
+
+Alternatives weighed: filing a line in every tile its bounding box overlaps (entries grow with line length, so one long line costs thousands of entries); a single always-scanned list of spanning lines (frame cost grows with the scene: measured, it dominated the frame at 10M points); a bounding-sphere cull over that list (spheres of long lines are so loose that half the list survived). **OPEN:** a coarse level holds lines from all over the scene, so a zoomed-in frame spends part of that slice on lines that are off-screen; per-entry bounding boxes would let the cull skip them cheaply.
 
 **Parallelism (DECIDED).** Work is cut into fixed chunks of 32,768 items. Each chunk is processed independently, and outputs are joined in chunk order by a prefix sum. The result is identical for one thread or many. Tests assert this.
 
@@ -120,17 +122,19 @@ Each lever must show its gain in this table before it is kept. **OPEN:** a GPU-s
 
 | Nodes | Edges | Build (s) | View | ms per frame | Points drawn | Lines drawn |
 |---:|---:|---:|---|---:|---:|---:|
-| 1,000,000 | 3,000,000 | 1.0 | full | 74 | 227,939 | 713,822 |
-| 1,000,000 | 3,000,000 | 1.0 | zoom 8x | 15 | 44,261 | 239,897 |
-| 1,000,000 | 3,000,000 | 1.0 | zoom 64x | 8 | 149 | 57,062 |
-| 5,000,000 | 15,000,000 | 4.5 | full | 56 | 343,815 | 802,510 |
-| 5,000,000 | 15,000,000 | 4.5 | zoom 8x | 36 | 177,178 | 629,346 |
-| 5,000,000 | 15,000,000 | 4.5 | zoom 64x | 18 | 842 | 78,718 |
-| 10,000,000 | 30,000,000 | 11.4 | full | 87 | 67,058 | 349,168 |
-| 10,000,000 | 30,000,000 | 11.4 | zoom 8x | 91 | 398,801 | 749,150 |
-| 10,000,000 | 30,000,000 | 11.4 | zoom 64x | 28 | 885 | 77,622 |
+| 1,000,000 | 3,000,000 | 1.1 | full | 38 | 227,939 | 658,954 |
+| 1,000,000 | 3,000,000 | 1.1 | zoom 8x | 13 | 44,261 | 160,169 |
+| 1,000,000 | 3,000,000 | 1.1 | zoom 64x | 9 | 149 | 32,284 |
+| 5,000,000 | 15,000,000 | 4.9 | full | 48 | 343,815 | 770,449 |
+| 5,000,000 | 15,000,000 | 4.9 | zoom 8x | 28 | 177,178 | 532,175 |
+| 5,000,000 | 15,000,000 | 4.9 | zoom 64x | 17 | 842 | 35,053 |
+| 10,000,000 | 30,000,000 | 12.3 | full | 36 | 67,058 | 251,505 |
+| 10,000,000 | 30,000,000 | 12.3 | zoom 8x | 57 | 398,801 | 692,755 |
+| 10,000,000 | 30,000,000 | 12.3 | zoom 64x | 28 | 885 | 34,758 |
 
-Frame time no longer grows with the scene: 10M nodes costs about what 1M does, where the brute-force path would take roughly 640 ms (extrapolated from its 63 million items per second, not measured at this size). It is also not yet 16 ms; the first lever is the tile selection and the per-cell edge pass, then SIMD. 100M nodes was not run: the container has 15 GB of RAM and the build sorts several arrays of that size. **OPEN:** a streaming or out-of-core build for 100M.
+Means of 20 frames after a warm-up on a shared 4-core container, so single frames vary a lot (the slowest of 20 was up to 114 ms). Select and price take about 1 ms of every frame; packing is the rest. A first version scanned all spanning lines each frame and cost 28 to 91 ms at 10M; filing them by level cut that to 15 to 57 ms.
+
+Frame time no longer grows with the scene: 10M nodes costs about what 1M to 5M do, where the brute-force path would take roughly 640 ms (extrapolated from its 63 million items per second, not measured at this size). It is also not yet 16 ms at every view; the cost is in packing (the crossing-line once-only test and cache misses reading endpoints), so that is the next lever, then SIMD. 100M nodes was not run: the container has 15 GB of RAM and the build sorts several arrays of that size. **OPEN:** a streaming or out-of-core build for 100M.
 
 ## 8. Day-zero support
 

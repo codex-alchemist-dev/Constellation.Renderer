@@ -15,8 +15,8 @@ public sealed class PointTileTree : ITileTree
     private readonly int[] _originalEdgeIndex;
     private readonly int _sampleSize;
     private readonly int _cellShift;
-    private readonly ulong[] _crossCells;
-    private readonly int[] _crossEdges;
+    private readonly ulong[] _entryKeys;
+    private readonly int[] _entryEdges;
 
     private PointTileTree(
         RenderScene scene,
@@ -49,8 +49,8 @@ public sealed class PointTileTree : ITileTree
         _cellShift = dimensions * (MaxLevel - gridLevel);
         IntraEdgeCount = intraCount;
         CrossingEdgeCount = crossingCount;
-        _crossCells = crossCells;
-        _crossEdges = crossEdges;
+        _entryKeys = crossCells;
+        _entryEdges = crossEdges;
         _edgeLow = new int[intraCount];
         for (int e = 0; e < _edgeLow.Length; e++)
         {
@@ -75,7 +75,10 @@ public sealed class PointTileTree : ITileTree
     /// <summary>Edges that join adjacent grid cells. Each is listed once per cell of its bounding block, so any cell it touches finds it.</summary>
     public int CrossingEdgeCount { get; }
 
-    /// <summary>Edges that skip over at least one whole cell. They are few and are tested against the view every frame.</summary>
+    /// <summary>
+    /// Edges that skip over at least one whole cell. Each is filed at the finest coarser level where its endpoints share or
+    /// neighbour a cell, so a frame reaches it through the coarse cells that overlap the view, never by scanning them all.
+    /// </summary>
     public int SpanningEdgeCount => Scene.EdgeCount - IntraEdgeCount - CrossingEdgeCount;
 
     /// <summary>Deepest level (21 in 3D, 31 in 2D). Tiles at this level are always leaves.</summary>
@@ -147,7 +150,7 @@ public sealed class PointTileTree : ITileTree
         int gridLevel = Math.Clamp(
             (int)Math.Round(Math.Log2(Math.Max(1.0, (double)count / leafCapacity)) / dimensions),
             0,
-            dimensions == 3 ? SpatialOrder.Bits3D : SpatialOrder.Bits2D);
+            Math.Min(12, dimensions == 3 ? SpatialOrder.Bits3D : SpatialOrder.Bits2D));
         int maxLevel = dimensions == 3 ? SpatialOrder.Bits3D : SpatialOrder.Bits2D;
         int cellShift = dimensions * (maxLevel - gridLevel);
 
@@ -185,21 +188,31 @@ public sealed class PointTileTree : ITileTree
             }
         }
 
-        // One entry per cell of a crossing edge's bounding block, sorted by cell.
+        // Every non-intra edge is filed at the finest level (at most the grid level) where its endpoints share or neighbour a
+        // cell, once per cell of the bounding block of those two cells. Keys are (level, cell), sorted.
         var blockCells = new ulong[8];
-        var entryCells = new List<ulong>(crossingCount * 2);
-        var entryEdges = new List<int>(crossingCount * 2);
-        for (int e = intraCount; e < intraCount + crossingCount; e++)
+        var entryKeys = new List<ulong>((crossingCount + (edgeCount - intraCount - crossingCount)) * 2);
+        var entryEdges = new List<int>(entryKeys.Capacity);
+        for (int e = intraCount; e < edgeCount; e++)
         {
-            int n = BlockCellsOf(codes[edgePairs[2 * e]] >> cellShift, codes[edgePairs[(2 * e) + 1]] >> cellShift, gridLevel, dimensions, blockCells);
+            ulong codeA = codes[edgePairs[2 * e]];
+            ulong codeB = codes[edgePairs[(2 * e) + 1]];
+            int level = gridLevel;
+            while (level > 0 && EdgeClass(codeA >> (dimensions * (maxLevel - level)), codeB >> (dimensions * (maxLevel - level)), level, dimensions) == 2)
+            {
+                level--;
+            }
+
+            int shift = dimensions * (maxLevel - level);
+            int n = BlockCellsOf(codeA >> shift, codeB >> shift, level, dimensions, blockCells);
             for (int i = 0; i < n; i++)
             {
-                entryCells.Add(blockCells[i]);
+                entryKeys.Add(EntryKey(level, blockCells[i]));
                 entryEdges.Add(e);
             }
         }
 
-        ulong[] crossCells = [.. entryCells];
+        ulong[] crossCells = [.. entryKeys];
         int[] crossEdges = [.. entryEdges];
         SpatialOrder.SortWithIndexTies(crossCells, crossEdges);
 
@@ -284,34 +297,42 @@ public sealed class PointTileTree : ITileTree
         return (prefix << shift, (prefix + 1UL) << shift);
     }
 
-    /// <summary>Crossing-edge entries whose cell lies in [first, end), as (first entry, count).</summary>
-    public (int Start, int Count) CrossingRange(ulong first, ulong end)
+    private const int _levelShift = 56;
+
+    private static ulong EntryKey(int level, ulong cell) => ((ulong)level << _levelShift) | cell;
+
+    /// <summary>The cell part of an entry key (see <see cref="EntryKeys"/>).</summary>
+    public static ulong CellOfKey(ulong key) => key & ((1UL << _levelShift) - 1UL);
+
+    /// <summary>The level part of an entry key.</summary>
+    public static int LevelOfKey(ulong key) => (int)(key >> _levelShift);
+
+    /// <summary>
+    /// Entries filed at <paramref name="level"/> whose cell code lies in [first, end), as (first entry, count). Level
+    /// <see cref="GridLevel"/> holds crossing edges; coarser levels hold the spanning edges.
+    /// </summary>
+    public (int Start, int Count) EntryRange(int level, ulong first, ulong end)
     {
-        int start = LowerBound<ulong>(_crossCells, first);
-        int stop = LowerBound<ulong>(_crossCells, end);
+        int start = LowerBound<ulong>(_entryKeys, EntryKey(level, first));
+        int stop = LowerBound<ulong>(_entryKeys, EntryKey(level, end));
         return (start, stop - start);
     }
 
-    /// <summary>Edge index of every crossing entry, in entry order.</summary>
-    public ReadOnlySpan<int> CrossingEdgeIds => _crossEdges;
+    /// <summary>Crossing-edge entries (filed at the grid level) whose cell lies in [first, end).</summary>
+    public (int Start, int Count) CrossingRange(ulong first, ulong end) => EntryRange(GridLevel, first, end);
 
-    /// <summary>Cell code of every crossing entry, sorted.</summary>
-    public ReadOnlySpan<ulong> CrossingCells => _crossCells;
+    /// <summary>Edge index of every entry, in entry order.</summary>
+    public ReadOnlySpan<int> EntryEdges => _entryEdges;
 
-    /// <summary>The sorted-edge index a crossing entry refers to.</summary>
-    public int CrossingEdge(int entry) => _crossEdges[entry];
+    /// <summary>Key (level and cell) of every entry, sorted.</summary>
+    public ReadOnlySpan<ulong> EntryKeys => _entryKeys;
 
-    /// <summary>The cell code of a crossing entry.</summary>
-    public ulong CrossingCell(int entry) => _crossCells[entry];
-
-    /// <summary>The spanning edges, as (first sorted edge, count). They follow the crossing edges in <see cref="Scene"/>.</summary>
-    public (int Start, int Count) SpanningRange => (IntraEdgeCount + CrossingEdgeCount, SpanningEdgeCount);
-
-    /// <summary>Writes the grid cells a crossing edge touches (at most 8) and returns how many.</summary>
-    public int BlockCells(int edge, Span<ulong> destination)
+    /// <summary>Writes the cells, at <paramref name="level"/>, that an edge's endpoints and bounding block touch (at most 8) and returns how many.</summary>
+    public int BlockCells(int edge, int level, Span<ulong> destination)
     {
         ReadOnlySpan<int> pairs = Scene.EdgePairs.Span;
-        return BlockCellsOf(_codes[pairs[2 * edge]] >> _cellShift, _codes[pairs[(2 * edge) + 1]] >> _cellShift, GridLevel, Dimensions, destination);
+        int shift = Dimensions * (MaxLevel - level);
+        return BlockCellsOf(_codes[pairs[2 * edge]] >> shift, _codes[pairs[(2 * edge) + 1]] >> shift, level, Dimensions, destination);
     }
 
     /// <summary>
@@ -329,7 +350,7 @@ public sealed class PointTileTree : ITileTree
         return (start, end - start);
     }
 
-    /// <summary>The intra-cell edges whose low endpoint rank lies in the tile's node range, as (first sorted edge, count). Crossing and spanning edges are found through <see cref="CrossingRange"/> and <see cref="SpanningRange"/>.</summary>
+    /// <summary>The intra-cell edges whose low endpoint rank lies in the tile's node range, as (first sorted edge, count). Crossing and spanning edges are found through <see cref="EntryRange"/>.</summary>
     public (int Start, int Count) EdgeRange(in TileKey key)
     {
         (int nodeStart, int nodeCount) = NodeRange(key);
