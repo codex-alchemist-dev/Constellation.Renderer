@@ -121,7 +121,7 @@ Run it yourself:
 dotnet run -c Release --project bench/Cdax.Constellation.Renderer.Benchmarks
 ```
 
-**What these numbers mean.** The planner scans every point and line each frame, so a 4-million-item scene costs about 60 ms on four cores, not 16. That is already a usable baseline for a scene that changes every frame, and it is not the finish line. The next gains are planned in the [design document](docs/design/01-point-line-renderer.md#7-benchmarks): cull whole tiles before the per-item pass (a zoomed-in view should touch only what it shows), reuse last frame's visible set, store data in spatial order, and use SIMD. Each one has to show its win in this table before it is kept.
+**What these numbers mean.** This table is the brute-force `PointLinePlanner`, which looks at every point and line each frame, so a 4-million-item scene costs about 60 ms on four cores, not 16. That is already a usable baseline for a scene that changes every frame, and it is not the finish line. The next gains are planned in the [design document](docs/design/01-point-line-renderer.md#7-benchmarks): measure the tile pipeline (`ViewSelector` → `TileDrawPlanner` → `TileFramePlanner`, which already exists and touches only what a view shows) at 10M to 100M points, reuse last frame's visible set, measure Morton ordering, and use SIMD. Each one has to show its win in this table before it is kept.
 
 ---
 
@@ -155,7 +155,7 @@ There is no index buffer and no per-vertex data, and nothing to batch by materia
 The goal is a very large, very fast renderer for connected points. The order of work, from the [design document](docs/design/01-point-line-renderer.md):
 
 1. **Done:** the planning core, 2D and 3D cameras, budgets, stable decimation, instance buffers, benchmark and sample tools.
-2. **Next:** tile-level culling in front of the planner, spatial ordering of data, SIMD outcodes.
+2. **Next:** large-scale benchmarks of the tile pipeline, then SIMD outcodes. Tile culling and Morton ordering are built; long edges owned by off-screen tiles are a known open gap.
 3. **Then:** move the Vulkan backend here from Bazaar once the planner contract settles, with a GPU culling path.
 4. **Later:** more backends, labels and icons in 3D, anti-aliasing and line-join work.
 
