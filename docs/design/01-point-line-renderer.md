@@ -59,7 +59,7 @@ The planner runs these steps for every frame, in order.
    - *Stable.* The hash depends only on the item index, so the same items survive frame after frame. Nothing shimmers while the camera moves.
    - *Monotone.* An item kept at a tight budget is also kept at a looser one. Raising quality only adds items.
    - *Bounded.* The output never exceeds the budget. A hard cap applies after the hash.
-5. **Budget source (PROPOSED).** `FrameBudgetController` measures GPU frame time and returns the budgets. `PointLinePlanOptions.WithBudget` copies them in.
+5. **Budget source (DECIDED).** `FrameBudgetController` takes the measured frame time and returns the budgets; `PointLinePlanOptions.WithBudget` and `TileDrawPlanner` read them. The line budget is the main knob for CPU frame time (see section 7). The controller holds the rolling p95 under the target: it cuts detail by 15% when p95 is over target, raises it by 4% only after 45 calm frames under 80% of target, and after any change it ignores frames measured under the old detail (it needs two fresh frames), because judging by them made it overshoot and swing between 0.09 and 0.18 detail in a simulated closed loop. Tests drive it from a simulated renderer on a fake clock: settles under target at p95, does not chatter once settled, spends headroom on quality in a light scene, and absorbs a 3x load step.
 
 **Whole regions first (DECIDED).** `PointLinePlanner` is the brute-force path for a scene that fits in memory as flat arrays: it looks at every item once. For scenes far larger than a frame can touch, the planner is the last stage of the existing tile pipeline, not a replacement for it:
 

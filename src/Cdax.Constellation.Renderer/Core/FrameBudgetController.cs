@@ -43,6 +43,11 @@ public sealed class FrameBudgetController
     private int _count;
     private int _next;
     private int _calm;
+    private int _fresh;
+    private bool _changed;
+
+    /// <summary>After a change, samples measured under the old detail are ignored: this many fresh frames are needed before the next decision.</summary>
+    private const int _minFreshFrames = 2;
 
     public FrameBudgetController(RenderTier tier, double targetFrameMs)
     {
@@ -71,11 +76,22 @@ public sealed class FrameBudgetController
         _next = (_next + 1) % _window;
         _count = Math.Min(_count + 1, _window);
 
-        float p95 = Percentile95();
+        _fresh = Math.Min(_fresh + 1, _window);
+
+        // The window holds frames drawn at earlier detail levels. Judging by them after a change overshoots (the controller
+        // keeps cutting while old slow frames are still in the window), so decisions look only at frames since the last change.
+        if (_changed && _fresh < _minFreshFrames)
+        {
+            return Current();
+        }
+
+        float p95 = Percentile95(_changed ? Math.Min(_fresh, _count) : _count);
         if (p95 > TargetFrameMs)
         {
             Detail = MathF.Max(MinDetail, Detail * 0.85f);
             _calm = 0;
+            _fresh = 0;
+            _changed = true;
         }
         else if (p95 < TargetFrameMs * 0.8)
         {
@@ -83,6 +99,8 @@ public sealed class FrameBudgetController
             {
                 Detail = MathF.Min(MaxDetail, Detail * 1.04f);
                 _calm = 0;
+                _fresh = 0;
+                _changed = true;
             }
         }
         else
@@ -100,10 +118,16 @@ public sealed class FrameBudgetController
 
     public int EdgeBudget => Math.Max(0, (int)(_tier.MaxEdges * Detail));
 
-    private float Percentile95()
+    /// <summary>The 95th percentile of the most recent <paramref name="n"/> samples.</summary>
+    private float Percentile95(int n)
     {
-        Array.Copy(_samples, _scratch, _count);
-        Array.Sort(_scratch, 0, _count);
-        return _scratch[Math.Min(_count - 1, (int)MathF.Ceiling(_count * 0.95f) - 1)];
+        n = Math.Clamp(n, 1, _count);
+        for (int i = 0; i < n; i++)
+        {
+            _scratch[i] = _samples[((_next - 1 - i) % _window + _window) % _window];
+        }
+
+        Array.Sort(_scratch, 0, n);
+        return _scratch[Math.Min(n - 1, (int)MathF.Ceiling(n * 0.95f) - 1)];
     }
 }
