@@ -12,7 +12,7 @@
     <ContinuousIntegrationBuild Condition="'$(CI)' == 'true'">true</ContinuousIntegrationBuild>
     <Authors>The Bazaar Authors</Authors>
     <Copyright>Copyright (c) 2026 The Bazaar Authors</Copyright>
-    <RepositoryUrl>https://github.com/codex-alchemist-dev/Module.Constellation</RepositoryUrl>
+    <RepositoryUrl>https://github.com/codex-alchemist-dev/Constellation.Renderer</RepositoryUrl>
     <RepositoryType>git</RepositoryType>
     <PackageLicenseExpression>AGPL-3.0-only</PackageLicenseExpression>
   </PropertyGroup>
