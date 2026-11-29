@@ -5,8 +5,8 @@ namespace Cdax.Constellation.Renderer.Tests;
 
 public sealed class PointTileTreeTests
 {
-    private const int Points = 20_000;
-    private const int Edges = 30_000;
+    private const int _points = 20_000;
+    private const int _edges = 30_000;
 
     private static (RenderScene Scene, float[] Positions) RandomScene(int seed, int dimensions, int nodes, int edges)
     {
@@ -31,10 +31,10 @@ public sealed class PointTileTreeTests
     [InlineData(3)]
     public void Root_RangeCoversAllNodes(int dimensions)
     {
-        (RenderScene scene, float[] positions) = RandomScene(100 + dimensions, dimensions, Points, Edges);
+        (RenderScene scene, float[] positions) = RandomScene(100 + dimensions, dimensions, _points, _edges);
         PointTileTree tree = PointTileTree.Build(scene, positions, dimensions);
 
-        Assert.Equal((0, Points), tree.NodeRange(TileKey.Root));
+        Assert.Equal((0, _points), tree.NodeRange(TileKey.Root));
         Assert.Equal(dimensions == 3 ? SpatialOrder.Bits3D : SpatialOrder.Bits2D, tree.MaxLevel);
         Assert.Equal(dimensions, tree.Dimensions);
     }
@@ -44,7 +44,7 @@ public sealed class PointTileTreeTests
     [InlineData(3)]
     public void Children_PartitionTheParentRangeDownSeveralLevels(int dimensions)
     {
-        (RenderScene scene, float[] positions) = RandomScene(200 + dimensions, dimensions, Points, Edges);
+        (RenderScene scene, float[] positions) = RandomScene(200 + dimensions, dimensions, _points, _edges);
         PointTileTree tree = PointTileTree.Build(scene, positions, dimensions);
 
         AssertPartition(tree, TileKey.Root, 4);
@@ -55,7 +55,7 @@ public sealed class PointTileTreeTests
     [InlineData(3)]
     public void Nodes_LieInsideTheirTileBounds(int dimensions)
     {
-        (RenderScene scene, float[] positions) = RandomScene(300 + dimensions, dimensions, Points, Edges);
+        (RenderScene scene, float[] positions) = RandomScene(300 + dimensions, dimensions, _points, _edges);
         PointTileTree tree = PointTileTree.Build(scene, positions, dimensions);
 
         AssertNodesInside(tree, TileKey.Root, 3);
@@ -66,7 +66,7 @@ public sealed class PointTileTreeTests
     [InlineData(3)]
     public void Edges_RemapToTheSameOriginalPairs(int dimensions)
     {
-        (RenderScene scene, float[] positions) = RandomScene(400 + dimensions, dimensions, Points, Edges);
+        (RenderScene scene, float[] positions) = RandomScene(400 + dimensions, dimensions, _points, _edges);
         PointTileTree tree = PointTileTree.Build(scene, positions, dimensions);
 
         ReadOnlySpan<int> input = scene.EdgePairs.Span;
@@ -91,7 +91,7 @@ public sealed class PointTileTreeTests
             {
                 int prevLow = sorted[2 * (e - 1)];
                 int prevHigh = sorted[(2 * (e - 1)) + 1];
-                Assert.True((prevLow, prevHigh).CompareTo((low, high)) <= 0, "Edges must be sorted by (low, high).");
+                Assert.True((prevLow, prevHigh).CompareTo((low, high)) <= 0, "_edges must be sorted by (low, high).");
             }
 
             int a = originalIndex[low];
@@ -112,7 +112,7 @@ public sealed class PointTileTreeTests
     [InlineData(3)]
     public void EdgeRanges_PartitionTheEdgesAndFollowLowRank(int dimensions)
     {
-        (RenderScene scene, float[] positions) = RandomScene(500 + dimensions, dimensions, Points, Edges);
+        (RenderScene scene, float[] positions) = RandomScene(500 + dimensions, dimensions, _points, _edges);
         PointTileTree tree = PointTileTree.Build(scene, positions, dimensions);
 
         Span<TileKey> children = stackalloc TileKey[8];
@@ -138,15 +138,15 @@ public sealed class PointTileTreeTests
     [Fact]
     public void GetInfo_LeafFollowsLeafCapacity()
     {
-        (RenderScene scene, float[] positions) = RandomScene(600, 3, Points, Edges);
+        (RenderScene scene, float[] positions) = RandomScene(600, 3, _points, _edges);
 
-        PointTileTree big = PointTileTree.Build(scene, positions, 3, leafCapacity: Points);
+        PointTileTree big = PointTileTree.Build(scene, positions, 3, leafCapacity: _points);
         Assert.True(big.GetInfo(TileKey.Root).IsLeaf);
 
         PointTileTree small = PointTileTree.Build(scene, positions, 3, leafCapacity: 4096);
         TileInfo root = small.GetInfo(TileKey.Root);
         Assert.False(root.IsLeaf);
-        Assert.Equal(Points, root.NodeCount);
+        Assert.Equal(_points, root.NodeCount);
         Assert.Equal(256, root.SampleCount);
     }
 
