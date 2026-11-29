@@ -1,7 +1,7 @@
 <Project>
   <PropertyGroup>
     <!-- Library version (SemVer, one per library). The SDK appends +<commit> as build metadata. -->
-    <VersionPrefix>0.1.0</VersionPrefix>
+    <VersionPrefix>0.2.0</VersionPrefix>
     <LangVersion>latest</LangVersion>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
