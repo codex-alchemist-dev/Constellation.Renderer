@@ -2,4 +2,5 @@
   <Project Path="src/Cdax.Constellation.Renderer/Cdax.Constellation.Renderer.csproj" />
   <Project Path="tests/Cdax.Constellation.Renderer.Tests/Cdax.Constellation.Renderer.Tests.csproj" />
   <Project Path="bench/Cdax.Constellation.Renderer.Benchmarks/Cdax.Constellation.Renderer.Benchmarks.csproj" />
+  <Project Path="bench/Cdax.Constellation.Renderer.TileBench/Cdax.Constellation.Renderer.TileBench.csproj" />
 </Solution>

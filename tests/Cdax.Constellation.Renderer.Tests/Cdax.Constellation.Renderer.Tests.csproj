@@ -14,5 +14,6 @@
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\..\src\Cdax.Constellation.Renderer\Cdax.Constellation.Renderer.csproj" />
+    <ProjectReference Include="..\..\bench\Cdax.Constellation.Renderer.TileBench\Cdax.Constellation.Renderer.TileBench.csproj" />
   </ItemGroup>
 </Project>
