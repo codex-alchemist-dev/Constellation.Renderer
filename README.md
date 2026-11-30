@@ -6,7 +6,7 @@
   <a href="LICENSE"><img alt="Licence: AGPL-3.0" src="https://img.shields.io/badge/licence-AGPL--3.0--only-blue"></a>
   <img alt="Status: Beta" src="https://img.shields.io/badge/status-beta-orange">
   <img alt="Version 0.2.0" src="https://img.shields.io/badge/version-0.2.0-orange">
-  <img alt=".NET 10 LTS and .NET 11" src="https://img.shields.io/badge/.NET-10%20LTS%20%7C%2011-512bd4">
+  <img alt=".NET 11 (current stable)" src="https://img.shields.io/badge/.NET-11%20stable-512bd4">
   <img alt="No native dependencies" src="https://img.shields.io/badge/dependencies-none-brightgreen">
 </p>
 
@@ -165,7 +165,7 @@ Open questions are listed at the end of the design document. Nothing marked open
 
 ## Forward-facing: day-zero support
 
-The library and its tests target **.NET 10 (LTS)** and **.NET 11 (current)** at the same time, from the same code. CI also runs the tests on the **.NET 12 preview** as an advisory job, so support is ready on the day the preview ships as stable. There is no code path for any older runtime and there are no third-party packages in the library. Warnings are errors, and obsolete APIs are not used.
+The library and its tests target **.NET 11 (current stable)** from the same code. CI also runs the tests on the **.NET 12 preview** as an advisory job, so support is ready on the day the preview ships as stable. There is no code path for any older runtime and there are no third-party packages in the library. Warnings are errors, and obsolete APIs are not used.
 
 ---
 
@@ -177,13 +177,13 @@ dotnet test --solution Constellation.Renderer.slnx -c Release
 dotnet format Constellation.Renderer.slnx --verify-no-changes
 ```
 
-Requires the .NET 11 SDK (see `global.json`) and the .NET 10 runtime to run the net10.0 tests.
+Requires the .NET 11 SDK (see `global.json`).
 
 Layout:
 
 ```
 src/Cdax.Constellation.Renderer/   the library (namespace Cdax.Constellation.Renderer.Core)
-tests/                             xUnit v3 tests, run on net10.0 and net11.0
+tests/                             xUnit v3 tests, run on net11.0
 bench/                             throughput benchmark and SVG sample generator
 docs/design/                       design documents
 docs/assets/                       README pictures
