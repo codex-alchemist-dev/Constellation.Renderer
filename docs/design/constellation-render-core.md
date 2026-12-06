@@ -68,3 +68,15 @@ The renderer is a standalone module and has its own default theme, separate from
 
 The renderer (Constellation.Renderer) is the standalone shared module, and the Constellation module in Bazaar is its consumer. Node icons by kind, sections, and the on-demand frame pacer belong to the renderer core; deciding what a node is, what a section holds and where connections come from stays in the Bazaar adapter. Details: `constellation-node-detail-and-pacing.md`.
 
+
+## Overlay primitives behind IConstellationRenderer [PROPOSED, 2026-12-06; owner name pending]
+
+A renderer may draw overlay primitives on top of its scene, through an optional target interface. The overlay is additive: it never changes the node path.
+
+- **Primitives.** Line, dashed line, ring, arrowhead and tint. Widths and dashes are in screen pixels; the canvas converts them with the current world-per-pixel scale. Geometry is triangles built on the CPU, so it is testable without a GPU.
+- **Vertex.** 32 bytes: x, y, a space flag (0 world, 1 clip), one padding float, then RGBA. The space flag lets a tint cover the surface in clip space.
+- **Contract.** A builder receives the sampled positions and their stride, and fills a canvas. The renderer calls it on each draw, after the view is fitted and before presenting, so the overlay follows eased positions. An optional interface (IConstellationOverlayTarget) carries the setter, so renderers without overlays are unchanged.
+- **Pass order.** Background, sections, overlay, nodes. The overlay pass has no depth test or write.
+- **Upload.** Stored and uploaded after the frame fence, like sections.
+- **Scope.** Only the primitives above. No text, no per-primitive picking, no GPU-side geometry generation.
+- **Open.** Owner name for this section; whether the overlay contract moves into the core interface or stays optional.
